@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Install the integration payload under <plugin-patcher>/patches/dsh-slash-at-perf
-// and append an idempotent managed block to post-upgrade.sh. Backs up before writing.
+// (package 0.0.2; DSH 0.4.0-rc.1 / 0.4.0-rc.2) and append an idempotent managed block
+// to post-upgrade.sh. Backs up before writing.
 // Usage: node deploy.mjs [--plugin-patcher DIR] [--check]
+//        node deploy.mjs [--plugin-patcher DIR] --rollback <backup-root>
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -13,11 +15,14 @@ const START = "# >>> dsh-slash-at-perf (slash/@ input perf) >>>";
 const END = "# <<< dsh-slash-at-perf <<<";
 const argv = process.argv.slice(2);
 let pp = null; let check = false;
+let rollbackDir = null;
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i] === "--check") check = true;
   else if (argv[i] === "--plugin-patcher") { pp = argv[i + 1]; i += 1; }
+  else if (argv[i] === "--rollback") { rollbackDir = argv[i + 1]; i += 1; }
   else { console.error(`unknown option ${argv[i]}`); process.exit(64); }
 }
+if (rollbackDir !== null && (rollbackDir === undefined || rollbackDir.startsWith("--"))) { console.error("missing value for --rollback"); process.exit(64); }
 pp = path.resolve(pp ?? process.env.DSH_PLUGIN_PATCHER ?? path.join(process.env.HOME ?? "/root", ".dsh", "plugin-patcher"));
 const postUpgrade = path.join(pp, "post-upgrade.sh");
 const targetDir = path.join(pp, "patches", PATCH_ID);
@@ -26,6 +31,40 @@ const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest
 const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "Z");
 const backupRoot = path.join(pp, "backups", `${PATCH_ID}-deploy-${now}`);
 function fail(msg) { console.error(`deploy: ${msg}`); process.exit(2); }
+if (rollbackDir !== null) {
+  const backup = path.resolve(rollbackDir);
+  if (!fs.existsSync(backup)) fail(`rollback backup directory not found: ${backup}`);
+  const orig = path.join(backup, "post-upgrade.sh.orig");
+  if (!fs.existsSync(orig)) fail(`rollback backup lacks post-upgrade.sh.orig: ${backup}`);
+  const origText = fs.readFileSync(orig, "utf8");
+  const checkTmp = path.join(backup, `.post-upgrade-check-${process.pid}.sh`);
+  fs.writeFileSync(checkTmp, origText);
+  const chkOrig = spawnSync("bash", ["-n", checkTmp], { encoding: "utf8" });
+  fs.unlinkSync(checkTmp);
+  if (chkOrig.status !== 0) fail(`bash -n failed on backed-up post-upgrade.sh: ${chkOrig.stderr}`);
+  const backupPatch = path.join(backup, "patches", PATCH_ID);
+  const report = { pluginPatcher: pp, targetDir, backupRoot: backup, restoredPostUpgrade: false, restoredPayload: false, removedPayload: false };
+  fs.mkdirSync(path.dirname(postUpgrade), { recursive: true });
+  const tmp = `${postUpgrade}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, origText);
+  fs.chmodSync(tmp, fs.existsSync(postUpgrade) ? (fs.statSync(postUpgrade).mode & 0o777) : 0o755);
+  fs.renameSync(tmp, postUpgrade);
+  report.restoredPostUpgrade = true;
+  if (fs.existsSync(backupPatch)) {
+    fs.mkdirSync(path.join(pp, "patches"), { recursive: true });
+    const stage = path.join(pp, "patches", `.${PATCH_ID}.rollback-${process.pid}`);
+    fs.rmSync(stage, { recursive: true, force: true });
+    fs.cpSync(backupPatch, stage, { recursive: true });
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    fs.renameSync(stage, targetDir);
+    report.restoredPayload = true;
+  } else {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    report.removedPayload = true;
+  }
+  console.log(JSON.stringify({ ...report, status: "rolled-back" }, null, 2));
+  process.exit(0);
+}
 if (!fs.existsSync(postUpgrade)) fail(`post-upgrade.sh not found: ${postUpgrade}`);
 if (!fs.existsSync(path.join(payloadDir, "manifest.json"))) fail("payload manifest missing; run build_payload.mjs first");
 const manifest = JSON.parse(fs.readFileSync(path.join(payloadDir, "manifest.json"), "utf8"));
@@ -55,7 +94,7 @@ if (patchSame) {
 }
 const hookBlock = [
   START,
-  "# 幂等重放 slash/@ 输入性能补丁；仅当 DSH 版本=0.4.0-rc.1 且目标 SHA 匹配时应用，版本/SHA 不匹配拒绝盲打。",
+  "# 幂等重放 slash/@ 输入性能补丁；仅当 DSH 版本=0.4.0-rc.1/0.4.0-rc.2 且目标 SHA 匹配时应用，版本/SHA 不匹配拒绝盲打。",
   "if [ -f \"$DIR/patches/dsh-slash-at-perf/apply.mjs\" ]; then",
   "  echo \"-- slash/@ 输入性能补丁（幂等，版本/SHA 校验）:\"",
   "  _slash_perf_root=\"${DSH_ROOT:-$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh}\"",

@@ -56,7 +56,7 @@ try {
 
   r = run(["apply", "--lib", libCopy, "--profile-patch", profileCopy, "--backup-dir", path.join(tmp, "backup")]);
   assert.equal(r.lib.status, "applied");
-  assert.equal(r.lib.sha256, "02198e6f16f4f6d82a0c68a0ab759d0b7e7cc27ab3d34aa960ce8e3f6f3fa5d5");
+  assert.equal(r.lib.sha256, "6382df236acdaa63fee29cd95f93078ffc085369942720810e8e0a59e1bb775f");
   assert.equal(r.profile.status, "applied");
   assert.equal(sha256(fs.readFileSync(path.join(r.backupDir, "lib-index.js.orig"))), sha256(origLib));
   assert.equal(sha256(fs.readFileSync(path.join(r.backupDir, "cordis.patch.yml.orig"))), sha256(origProfile));
@@ -73,12 +73,14 @@ try {
     const entry = parsed.find((item) => item && item.id === "file-reference-local");
     assert.equal(entry.config.maxEntries, 8000);
     assert.equal(entry.config.maxResults, 20);
+    assert.equal(entry.config.gitAware, true);
     assert.equal(entry.config.excludedDirectories.length, 24);
     assert.ok(entry.config.excludedDirectories.includes("node_modules"));
     assert.ok(entry.config.excludedDirectories.includes(".cache"));
     assert.ok(!entry.config.excludedDirectories.includes(".dsh"));
   } else {
     assert.ok(profileText.includes("maxEntries: 8000"));
+    assert.ok(profileText.includes("gitAware: true"));
     assert.ok(profileText.includes("- .cache"));
     assert.ok(!profileText.includes("- .dsh\n"));
   }

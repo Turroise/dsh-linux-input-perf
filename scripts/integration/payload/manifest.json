@@ -1,13 +1,18 @@
 {
   "patchId": "dsh-slash-at-perf",
+  "packageVersion": "0.0.2",
   "dshVersion": "0.4.0-rc.1",
-  "builtAt": "2026-12-30T05:29:47.984Z",
+  "supportedDshVersions": [
+    "0.4.0-rc.1",
+    "0.4.0-rc.2"
+  ],
+  "builtAt": "2026-12-30T10:32:47.434Z",
   "files": {
-    "host/apply_host_patch.mjs": "c6c0714bb3604383b5ccf56ce6750e64d4e515509a5d129df1642e7191cf8172",
+    "host/apply_host_patch.mjs": "65c3a77ad6af2f05d2f2b4330c6d9997103dc39ea96e6ca1017dca1a3d8b2b6c",
     "host/pristine-lib-index.js": "11e2560e632a3d12afd31887df634e38dc0f28c87787acdad01c3e95aedc2dc0",
-    "host/patched-lib-index.js": "02198e6f16f4f6d82a0c68a0ab759d0b7e7cc27ab3d34aa960ce8e3f6f3fa5d5",
-    "host/config-file-reference-local.patch.yml": "964f354bd5f5a64e637e75272461ea1e6dea6d74ef8f4e981dacb0484614e5aa",
-    "host/host-lib-index.diff": "72fe3186354e35d1b85faf410b84419a3d24ed00e71d62f13df41192869f7362",
-    "client/client_input_patch.py": "dfdac26742b4f1a2593b2f52cf72b0b30379441a872bd85feb4b8a7a53ed6084"
+    "host/patched-lib-index.js": "6382df236acdaa63fee29cd95f93078ffc085369942720810e8e0a59e1bb775f",
+    "host/config-file-reference-local.patch.yml": "333820e66729ba18f5c88498194a9964648b0d7384c51378e4635dc7afd1e01f",
+    "host/host-lib-index.diff": "deab261154578e1fc4545f13e085ca88f4d9bede098e199228c91b90596446a5",
+    "client/client_input_patch.py": "267750f610fdba3789991f4ea1e4a11a9e955521e316d44e22dc73a6d392e32e"
   }
 }

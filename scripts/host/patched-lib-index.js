@@ -1,6 +1,7 @@
 import z from "@deepseek-ai/schemastery";
 import { HarnessError } from "@deepseek-ai/dsh-error";
 import FileReferenceService, { FILE_REFERENCE_PROMPT } from "@deepseek-ai/dsh-file-reference";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -143,6 +144,12 @@ const DEFAULT_FILE_SEARCH_INDEX_TTL_MS = 3e4;
 /** Entry cap and wall-clock budget for the home-directory shallow index. */
 const HOME_FILE_SEARCH_MAX_ENTRIES = 2e3;
 const HOME_FILE_SEARCH_SCAN_BUDGET_MS = 1e2;
+/** Default: the optional Git-aware index is attempted for local non-home project trees. */
+const DEFAULT_FILE_SEARCH_GIT_AWARE = true;
+/** Hard cap on one `git ls-files -z` stdout; larger output falls back to the workspace walk. */
+const GIT_LS_FILES_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+/** Read-only Git enumeration arguments; passed as an array and never through a shell. */
+const GIT_LS_FILES_ARGS = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
 /** Dedicated diagnostic log switch; normal runs emit nothing. */
 const FILE_REFERENCE_DIAGNOSTIC_ENV = "DSH_FILE_REFERENCE_DIAGNOSTIC";
 function diagnosticEnabled() {
@@ -206,6 +213,156 @@ function isHomeWorkspace(root) {
 	}
 }
 /**
+* Spawn `git` directly with an argument array (no shell), bounded output and a deadline.
+* @param args - complete argument vector after the executable name.
+* @param options - timeout, output cap and abort signal.
+* @returns stdout text.
+* @throws the process, timeout, output-cap or abort error.
+*/
+function runGitCommand(args, options) {
+	return new Promise((resolvePromise, rejectPromise) => {
+		execFile("git", args, {
+			encoding: "utf8",
+			maxBuffer: options.maxBufferBytes,
+			timeout: Math.max(1, Math.ceil(options.timeoutMs)),
+			killSignal: "SIGKILL",
+			signal: options.signal,
+			windowsHide: true
+		}, (error, stdout) => {
+			if (error !== null) rejectPromise(error);
+			else resolvePromise(typeof stdout === "string" ? stdout : "");
+		});
+	});
+}
+/**
+* Run one injected or default Git enumeration under the same deadline and abort signal,
+* so a slow or hung runner cannot hold the index build past its scan budget.
+*/
+function runGitWithDeadline(runGit, args, options) {
+	return new Promise((resolvePromise, rejectPromise) => {
+		const signal = options.signal;
+		if (signal?.aborted) {
+			try {
+				signal.throwIfAborted();
+			} catch (error) {
+				rejectPromise(error);
+			}
+			return;
+		}
+		let settled = false;
+		let timer;
+		const cleanup = () => {
+			if (timer !== void 0) clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+		};
+		const settle = (callback, value) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			callback(value);
+		};
+		const onAbort = () => {
+			settle(rejectPromise, errorReason(signal.reason, "file search aborted"));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		if (Number.isFinite(options.timeoutMs) && options.timeoutMs > 0) {
+			timer = setTimeout(() => {
+				settle(rejectPromise, new Error("git ls-files timed out"));
+			}, options.timeoutMs);
+		}
+		Promise.resolve().then(() => runGit(args, options)).then((value) => {
+			settle(resolvePromise, value);
+		}, (error) => {
+			settle(rejectPromise, error);
+		});
+	});
+}
+/**
+* Convert NUL-delimited `git ls-files -z` output into deterministic file and ancestor-directory
+* entries. Any path segment matching an excluded directory removes the file (and thus its
+* derived directories); paths are `/`-separated and directories carry no trailing slash.
+*/
+function parseGitLsFilesOutput(stdout, request, maxBufferBytes) {
+	const raw = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? stdout.toString("utf8") : stdout == null ? "" : String(stdout);
+	if (Buffer.byteLength(raw, "utf8") > maxBufferBytes) return null;
+	const excluded = new Set(request.excludedDirectories ?? []);
+	const entries = new Map();
+	for (const filePath of raw.split("\0")) {
+		if (filePath === "" || filePath.startsWith("/")) continue;
+		const segments = filePath.split("/");
+		if (segments.some((segment) => segment === "" || segment === "." || segment === ".." || /^[A-Za-z]:$/.test(segment))) continue;
+		if (segments.some((segment) => excluded.has(segment))) continue;
+		let prefix = "";
+		for (let index = 0; index < segments.length - 1; index += 1) {
+			prefix = index === 0 ? segments[index] : `${prefix}/${segments[index]}`;
+			if (!entries.has(prefix)) entries.set(prefix, {
+				path: prefix,
+				kind: "directory"
+			});
+		}
+		if (!entries.has(filePath)) entries.set(filePath, {
+			path: filePath,
+			kind: "file"
+		});
+	}
+	const sorted = [...entries.values()].sort((left, right) => compareText(left.path, right.path) || kindRank(left.kind) - kindRank(right.kind));
+	const maxEntries = request.maxEntries;
+	if (!Number.isSafeInteger(maxEntries)) return maxEntries <= 0 ? [] : sorted;
+	return sorted.slice(0, Math.max(0, maxEntries));
+}
+/**
+* Optional Git-aware workspace index. Returns null on every unavailable, unsupported,
+* failed, timed-out or oversized read so the caller falls back to the bounded workspace
+* walk. A successful empty listing (empty Git repository) returns `[]` and is not retried.
+* @param request - the tree request (root, maxEntries, excludedDirectories, timeBudgetMs).
+* @param options - abort signal, runner override, timeout and output cap.
+* @returns deterministic entries, `[]` for an empty repository, or `null` to fall back.
+* @throws the abort reason when `options.signal` aborts.
+*/
+async function readGitWorkspaceEntries(request, options = {}) {
+	const signal = options.signal;
+	if (signal?.aborted) signal.throwIfAborted();
+	if (request.kind !== "tree" || isHomeWorkspace(request.root)) return null;
+	const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : Number.isFinite(request.timeBudgetMs) ? request.timeBudgetMs : DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS;
+	const maxBufferBytes = Number.isFinite(options.maxBufferBytes) && options.maxBufferBytes > 0 ? options.maxBufferBytes : GIT_LS_FILES_MAX_BUFFER_BYTES;
+	const runGit = options.runGit ?? runGitCommand;
+	const args = ["-C", request.root, ...GIT_LS_FILES_ARGS];
+	const startedAt = Date.now();
+	try {
+		const stdout = await runGitWithDeadline(runGit, args, {
+			signal,
+			timeoutMs,
+			maxBufferBytes
+		});
+		if (signal?.aborted) signal.throwIfAborted();
+		const entries = parseGitLsFilesOutput(stdout, request, maxBufferBytes);
+		if (entries === null) {
+			logDiagnostic("git_index_fallback", {
+				root: request.root,
+				reason: "output_too_large",
+				elapsedMs: Date.now() - startedAt
+			});
+			return null;
+		}
+		logDiagnostic("git_index_ready", {
+			root: request.root,
+			entries: entries.length,
+			elapsedMs: Date.now() - startedAt,
+			maxEntries: request.maxEntries,
+			timeoutMs
+		});
+		return entries;
+	} catch (error) {
+		if (signal?.aborted) throw errorReason(signal.reason, "file search aborted");
+		logDiagnostic("git_index_fallback", {
+			root: request.root,
+			reason: error instanceof Error ? error.message : String(error),
+			elapsedMs: Date.now() - startedAt
+		});
+		return null;
+	}
+}
+/**
 * Cancellable, reusable fuzzy index rooted at one agent working directory,
 * on the machine its reader reaches. Directory-scoped queries list live
 * state; bare fuzzy queries share one bounded traversal. A settled snapshot is
@@ -240,9 +397,13 @@ var WorkspaceFileSearch = class {
 			ttlMs: options.ttlMs ?? DEFAULT_FILE_SEARCH_INDEX_TTL_MS,
 			scanBudgetMs: options.scanBudgetMs ?? DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS,
 			homeScanBudgetMs: options.homeScanBudgetMs ?? HOME_FILE_SEARCH_SCAN_BUDGET_MS,
-			homeMaxEntries: options.homeMaxEntries ?? HOME_FILE_SEARCH_MAX_ENTRIES
+			homeMaxEntries: options.homeMaxEntries ?? HOME_FILE_SEARCH_MAX_ENTRIES,
+			gitAware: options.gitAware ?? config.gitAware === true,
+			gitRead: options.gitRead ?? readGitWorkspaceEntries,
+			gitMaxBufferBytes: options.gitMaxBufferBytes ?? GIT_LS_FILES_MAX_BUFFER_BYTES
 		};
 		this.isHome = isHomeWorkspace(root);
+		if (config.gitAware !== void 0 && typeof config.gitAware !== "boolean") throw new Error("file search gitAware must be a boolean");
 		if (!Number.isSafeInteger(config.maxResults) || config.maxResults <= 0) throw new Error("file search maxResults must be a positive safe integer");
 		if (!Number.isSafeInteger(config.maxEntries) || config.maxEntries <= 0) throw new Error("file search maxEntries must be a positive safe integer");
 		if (config.excludedDirectories.some((name) => name.length === 0 || name.includes("/") || name.includes("\\"))) throw new Error("file search excludedDirectories entries must be non-empty directory basenames");
@@ -309,6 +470,32 @@ var WorkspaceFileSearch = class {
 		}
 		return waitForPromise(this.ensureIndex(), signal);
 	}
+	/**
+	* Try the optional Git-aware index for a project tree. Any unavailable, failed or
+	* oversized Git read falls back to the bounded workspace walk; an empty Git
+	* repository is a valid empty index and is not retried with the walk.
+	*/
+	async readGit(request) {
+		const signal = this.lifetime.signal;
+		let entries = null;
+		try {
+			entries = await this.options.gitRead(request, {
+				signal,
+				timeoutMs: request.timeBudgetMs,
+				maxBufferBytes: this.options.gitMaxBufferBytes
+			});
+		} catch (error) {
+			if (signal.aborted) throw error;
+			logDiagnostic("git_index_error", {
+				root: this.root,
+				error: error instanceof Error ? error.message : String(error)
+			});
+		}
+		if (signal.aborted) throw errorReason(signal.reason, "file search aborted");
+		if (entries !== null && entries !== void 0) return entries;
+		logDiagnostic("git_fallback_bfs", { root: this.root });
+		return this.read(request, signal);
+	}
 	ensureIndex() {
 		if (this.generation !== void 0) return this.generation;
 		const startedAt = Date.now();
@@ -326,7 +513,9 @@ var WorkspaceFileSearch = class {
 			excludedDirectories: this.config.excludedDirectories,
 			timeBudgetMs: this.options.scanBudgetMs
 		};
-		const generation = this.read(request, this.lifetime.signal).then((entries) => {
+		const useGit = !isHome && request.kind === "tree" && this.options.gitAware === true;
+		const traversal = useGit ? this.readGit(request) : this.read(request, this.lifetime.signal);
+		const generation = traversal.then((entries) => {
 			/* v8 ignore next -- disposal aborts this traversal, so it reaches the
 			* rejection handler instead; the guard only covers a scan that finished
 			* its last directory in the instant before the abort landed, and must
@@ -451,7 +640,8 @@ var LocalFileReferenceService = class extends FileReferenceService {
 	static Config = z.object({
 		maxResults: z.number().step(1).min(1).default(20),
 		maxEntries: z.number().step(1).min(1).default(DEFAULT_FILE_SEARCH_MAX_ENTRIES),
-		excludedDirectories: z.array(z.string()).default([...DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES])
+		excludedDirectories: z.array(z.string()).default([...DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES]),
+		gitAware: z.boolean().default(DEFAULT_FILE_SEARCH_GIT_AWARE)
 	});
 	config;
 	/** Each agent's index handle, with the pool key of its execution host and directory; `host` is undefined for the Harness host. */
@@ -470,7 +660,8 @@ var LocalFileReferenceService = class extends FileReferenceService {
 		this.config = {
 			maxResults: config.maxResults ?? 20,
 			maxEntries: config.maxEntries ?? DEFAULT_FILE_SEARCH_MAX_ENTRIES,
-			excludedDirectories: config.excludedDirectories ?? DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES
+			excludedDirectories: config.excludedDirectories ?? DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES,
+			gitAware: config.gitAware ?? DEFAULT_FILE_SEARCH_GIT_AWARE
 		};
 		validateConfig(this.config);
 		const installPrompt = (agent) => {
@@ -582,7 +773,9 @@ var LocalFileReferenceService = class extends FileReferenceService {
 					};
 				}
 				pooled = {
-					search: new WorkspaceFileSearch(cwd, this.config, this.tracked(read)),
+					search: new WorkspaceFileSearch(cwd, this.config, this.tracked(read), {
+						gitAware: host === void 0 && this.config.gitAware !== false
+					}),
 					refs: 0
 				};
 				this.searchPool.set(key, pooled);
@@ -633,6 +826,7 @@ function validateConfig(config) {
 	if (!Number.isSafeInteger(config.maxResults) || config.maxResults <= 0) throw new Error("file-reference-local: maxResults must be a positive safe integer");
 	if (!Number.isSafeInteger(config.maxEntries) || config.maxEntries <= 0) throw new Error("file-reference-local: maxEntries must be a positive safe integer");
 	if (config.excludedDirectories.some((name) => name.length === 0 || name.includes("/") || name.includes("\\"))) throw new Error("file-reference-local: excludedDirectories entries must be non-empty directory basenames");
+	if (typeof config.gitAware !== "boolean") throw new Error("file-reference-local: gitAware must be a boolean");
 }
 //#endregion
 export {
@@ -640,10 +834,13 @@ export {
 	LocalFileReferenceService as default,
 	WorkspaceFileSearch,
 	listWorkspaceEntries,
+	readGitWorkspaceEntries,
 	visibleForGlobalQuery,
 	rankCandidates,
 	isHomeWorkspace,
 	FILE_REFERENCE_DIAGNOSTIC_ENV,
+	DEFAULT_FILE_SEARCH_GIT_AWARE,
+	GIT_LS_FILES_MAX_BUFFER_BYTES,
 	DEFAULT_FILE_SEARCH_MAX_ENTRIES,
 	DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS,
 	DEFAULT_FILE_SEARCH_INDEX_TTL_MS,

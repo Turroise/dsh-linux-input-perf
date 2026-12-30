@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Replayable apply/revert tool for the host-side file-reference-local patch and
-// the matching cordis.patch.yml config fragment (DSH 0.4.0-rc.1).
+// the matching cordis.patch.yml config fragment (package 0.0.2; DSH 0.4.0-rc.1 / 0.4.0-rc.2).
 //
 // Usage:
 //   node scripts/host/apply_host_patch.mjs check  --lib <.../lib/index.js> [--profile-patch <cordis.patch.yml>]
@@ -24,7 +24,11 @@ const PRISTINE_FILE = path.join(here, "pristine-lib-index.js");
 const PATCHED_FILE = path.join(here, "patched-lib-index.js");
 const FRAGMENT_FILE = path.join(here, "config-file-reference-local.patch.yml");
 const PRISTINE_SHA = "11e2560e632a3d12afd31887df634e38dc0f28c87787acdad01c3e95aedc2dc0";
-const PATCHED_SHA = "02198e6f16f4f6d82a0c68a0ab759d0b7e7cc27ab3d34aa960ce8e3f6f3fa5d5";
+const PATCHED_SHA = "6382df236acdaa63fee29cd95f93078ffc085369942720810e8e0a59e1bb775f";
+const SUPPORTED_DSH_VERSIONS = ["0.4.0-rc.1", "0.4.0-rc.2"];
+// v0.0.1 patched lib bytes: recognized only so an existing v0.0.1 install can be
+// upgraded in place (with backup) or reverted to the pinned pristine payload.
+const LEGACY_PATCHED_SHAS = new Set(["02198e6f16f4f6d82a0c68a0ab759d0b7e7cc27ab3d34aa960ce8e3f6f3fa5d5"]);
 const START_MARK = "# >>> file-reference-local-perf (dsh-slash-at-perf) >>>";
 const END_MARK = "# <<< file-reference-local-perf (dsh-slash-at-perf) <<<";
 
@@ -52,6 +56,22 @@ function parseArgs(argv) {
 function readFragment() {
   const raw = fs.readFileSync(FRAGMENT_FILE, "utf8").trimEnd();
   return raw + "\n";
+}
+function readJsonIfPresent(file) {
+  if (!fs.existsSync(file)) return null;
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (error) { fail(`cannot parse ${file}: ${error instanceof Error ? error.message : String(error)}`); }
+}
+function assertSupportedDshVersion(target) {
+  const dir = path.dirname(target);
+  const pkg = readJsonIfPresent(path.resolve(dir, "..", "package.json"));
+  if (pkg && pkg.name === "@deepseek-ai/dsh-file-reference-local" && !SUPPORTED_DSH_VERSIONS.includes(pkg.version)) {
+    fail(`unsupported @deepseek-ai/dsh-file-reference-local version ${pkg.version}; patch supports ${SUPPORTED_DSH_VERSIONS.join(", ")}`);
+  }
+  const rootPkg = readJsonIfPresent(path.resolve(dir, "..", "..", "..", "..", "package.json"));
+  if (rootPkg && rootPkg.name === "@deepseek-ai/dsh" && !SUPPORTED_DSH_VERSIONS.includes(rootPkg.version)) {
+    fail(`unsupported DSH version ${rootPkg.version}; patch supports ${SUPPORTED_DSH_VERSIONS.join(", ")}`);
+  }
 }
 function managedBlock() {
   return `${START_MARK}\n${readFragment()}${END_MARK}\n`;
@@ -90,7 +110,8 @@ function libStatus(target) {
   const sha = sha256File(target);
   if (sha === PRISTINE_SHA) return "pristine";
   if (sha === PATCHED_SHA) return "patched";
-  fail(`unexpected lib target hash ${sha}; refusing to touch it (expected pristine ${PRISTINE_SHA} or patched ${PATCHED_SHA})`);
+  if (LEGACY_PATCHED_SHAS.has(sha)) return "legacy_patched";
+  fail(`unexpected lib target hash ${sha}; refusing to touch it (expected pristine ${PRISTINE_SHA}, patched ${PATCHED_SHA}, or a known legacy patched hash)`);
 }
 function findBlock(text) {
   const start = text.indexOf(START_MARK);
@@ -106,6 +127,7 @@ function hasExistingEntry(text) {
 }
 function handleLib(options, backup) {
   const target = path.resolve(options.lib);
+  assertSupportedDshVersion(target);
   const status = libStatus(target);
   const before = fs.readFileSync(target);
   const beforeSha = sha256(before);
@@ -126,7 +148,9 @@ function handleLib(options, backup) {
     if (afterSha !== PATCHED_SHA) fail(`post-apply hash mismatch: ${afterSha}`);
     const check = spawnSync(process.execPath, ["--check", target], { encoding: "utf8" });
     if (check.status !== 0) fail(`node --check failed on patched lib: ${check.stderr}`);
-    return { target, status: "applied", beforeSha, sha256: afterSha };
+    return status === "legacy_patched"
+      ? { target, status: "upgraded", beforeStatus: status, beforeSha, sha256: afterSha }
+      : { target, status: "applied", beforeSha, sha256: afterSha };
   }
   if (status === "pristine") return { target, status: "already_pristine", sha256: beforeSha };
   writeAtomic(target, fs.readFileSync(PRISTINE_FILE), mode);
@@ -168,7 +192,7 @@ function handleProfile(options, backup) {
     const parsed = validateYaml(updated, target);
     if (parsed !== undefined) {
       const entry = Array.isArray(parsed) && parsed.find((item) => item && item.id === "file-reference-local");
-      if (!entry || entry.config?.maxEntries !== 8000 || entry.config?.excludedDirectories?.length !== 24) {
+      if (!entry || entry.config?.maxEntries !== 8000 || entry.config?.gitAware !== true || entry.config?.excludedDirectories?.length !== 24) {
         fail("appended config did not parse to the expected file-reference-local entry");
       }
     }

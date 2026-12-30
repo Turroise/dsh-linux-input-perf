@@ -1,6 +1,8 @@
 # Benchmarks and methodology
 
-All numbers were recorded against `@deepseek-ai/dsh@0.4.0-rc.1` on a Linux host.
+All numbers were recorded against `@deepseek-ai/dsh@0.4.0-rc.1` on a Linux host;
+package 0.0.2 also supports `0.4.0-rc.2`, whose three target files have identical
+SHA-256 hashes to rc.1.
 These are engineering measurements from temporary copies and isolated profiles, not a
 production-profile browser benchmark. Raw logs and machine-specific artifacts are
 not shipped in this repository.
@@ -26,6 +28,9 @@ Reads went through the real `listWorkspaceEntries` implementation.
 
 The home shallow index deliberately omits depth-2 contents and hidden top-level
 directories. It is a completion index for `$HOME`, not a recursive `find`.
+The optional Git-aware project index (`gitAware`, default `true`) is not included
+in the latency table above; its correctness, fallback, timeout, cancellation, and
+guard behavior are covered by the host unit and isolated fake-root integration tests.
 
 ## Client and browser measurements
 
@@ -71,6 +76,9 @@ Interpretation:
   applied with backups and state pointer, `verify` → verified, second `apply` →
   already applied, `rollback` → rolled back, re-`check` → pristine. See
   `tests/README.md` for commands.
+- `scripts/integration/test_fake_root.mjs` covers both `0.4.0-rc.1` and
+  `0.4.0-rc.2` fake roots (including legacy v0.0.1 upgrades and guard refusals)
+  without touching the installed DSH or profile.
 - An end-to-end browser run used a fresh minimal profile and an isolated install,
   never the production profile. It confirmed the 8→2 RPC reduction and that
   command/skill names were unchanged (6/6 commands, 34/34 skills in the fixture

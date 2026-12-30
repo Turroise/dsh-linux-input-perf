@@ -7,7 +7,7 @@ installed upstream client bundles.
 
 ## DeepSeek Harness (DSH)
 
-- Package: `@deepseek-ai/dsh` (target version for this patch: `0.4.0-rc.1`)
+- Package: `@deepseek-ai/dsh` (target versions for this patch: `0.4.0-rc.1` and `0.4.0-rc.2`)
 - Source: <https://github.com/deepseek-ai/deepseek-harness>
 - License: MIT License
 - Copyright (c) 2026 DeepSeek

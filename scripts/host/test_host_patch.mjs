@@ -4,12 +4,16 @@ import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import {
   WorkspaceFileSearch,
   listWorkspaceEntries,
+  readGitWorkspaceEntries,
   isHomeWorkspace,
+  DEFAULT_FILE_SEARCH_GIT_AWARE,
+  GIT_LS_FILES_MAX_BUFFER_BYTES,
   DEFAULT_FILE_SEARCH_MAX_ENTRIES,
   DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS,
   DEFAULT_FILE_SEARCH_INDEX_TTL_MS,
@@ -23,6 +27,17 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const signal = () => new AbortController().signal;
 const localHost = (s) => ({ fs, path, signal: s });
 const localRead = (request, s) => listWorkspaceEntries(request, localHost(s));
+const gitAvailable = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
+function git(cwd, args) {
+  const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+  assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout;
+}
+async function initGitRepo(dir) {
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "test@example.com"]);
+  git(dir, ["config", "user.name", "Test"]);
+}
 
 async function tmpDir(prefix) {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -330,10 +345,14 @@ test("config defaults: maxEntries 8000, home caps, TTL, diagnostic environment s
   assert.equal(DEFAULT_FILE_SEARCH_INDEX_TTL_MS, 30000);
   assert.equal(HOME_FILE_SEARCH_MAX_ENTRIES, 2000);
   assert.equal(HOME_FILE_SEARCH_SCAN_BUDGET_MS, 100);
+  assert.equal(DEFAULT_FILE_SEARCH_GIT_AWARE, true);
+  assert.equal(GIT_LS_FILES_MAX_BUFFER_BYTES, 4 * 1024 * 1024);
   assert.equal(FILE_REFERENCE_DIAGNOSTIC_ENV, "DSH_FILE_REFERENCE_DIAGNOSTIC");
   const defaults = LocalFileReferenceService.Config({});
   assert.equal(defaults.maxResults, 20);
   assert.equal(defaults.maxEntries, 8000);
+  assert.equal(defaults.gitAware, true);
+  assert.equal(LocalFileReferenceService.Config({ gitAware: false }).gitAware, false);
   assert.deepEqual(defaults.excludedDirectories, [
     ".git", "node_modules", "dist", "build", "out", "coverage", "target",
     ".next", ".nuxt", ".turbo", ".venv", "__pycache__", ".pytest_cache",
@@ -512,9 +531,458 @@ test("config fragment parses and is accepted by the plugin Config schema", () =>
   const validated = LocalFileReferenceService.Config(config);
   assert.equal(validated.maxResults, 20);
   assert.equal(validated.maxEntries, 8000);
+  assert.equal(validated.gitAware, true);
   assert.equal(validated.excludedDirectories.length, 24);
   for (const name of [".git", "node_modules", "target", ".venv", ".cache", ".conda", ".npm", ".npm-global", ".vscode-server", ".rustup", ".local", ".apptainer", ".apptainer_tmp"]) {
     assert.ok(validated.excludedDirectories.includes(name), `missing exclusion ${name}`);
   }
   assert.ok(!validated.excludedDirectories.includes(".dsh"), "DSH config dir stays navigable");
+});
+
+test("git index: tracked, untracked non-ignored and ignored files, derived dirs, exclusions and maxEntries", { skip: !gitAvailable }, async () => {
+  const otherHome = await tmpDir("host-git-other-home-");
+  const repo = await tmpDir("host-git-repo-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    await initGitRepo(repo);
+    await write(repo, ".gitignore", "*.log\nignored-dir/\n");
+    await write(repo, "tracked.txt", "tracked");
+    await write(repo, "src/app.js", "app");
+    await write(repo, "src/lib/util.js", "util");
+    await write(repo, "src/dist/generated.js", "generated");
+    await write(repo, "dist/out.js", "out");
+    await write(repo, "node_modules/pkg/index.js", "dep");
+    await write(repo, "untracked.md", "untracked");
+    await write(repo, "ignored.log", "ignored");
+    await write(repo, "ignored-dir/file.txt", "ignored");
+    await git(repo, ["add", ".gitignore", "tracked.txt", "src/app.js", "src/lib/util.js"]);
+    await git(repo, ["commit", "-q", "-m", "init"]);
+
+    const request = {
+      kind: "tree",
+      root: repo,
+      maxEntries: 8000,
+      excludedDirectories: ["node_modules", "dist"],
+      timeBudgetMs: 1000
+    };
+    const entries = await readGitWorkspaceEntries(request, { signal: signal(), timeoutMs: 5000 });
+    assert.ok(Array.isArray(entries), "real git read succeeds");
+    const kinds = new Map(entries.map((entry) => [entry.path, entry.kind]));
+    assert.equal(kinds.get("tracked.txt"), "file");
+    assert.equal(kinds.get("untracked.md"), "file");
+    assert.equal(kinds.get("src"), "directory", "ancestor directory derived from file path");
+    assert.equal(kinds.get("src/app.js"), "file");
+    assert.equal(kinds.get("src/lib"), "directory");
+    assert.equal(kinds.get("src/lib/util.js"), "file");
+    assert.ok(!kinds.has("ignored.log"), "gitignored file omitted");
+    assert.ok(!kinds.has("ignored-dir"), "gitignored directory omitted");
+    assert.ok(!kinds.has("ignored-dir/file.txt"), "gitignored directory content omitted");
+    assert.ok(!kinds.has("node_modules"), "excluded directory omitted");
+    assert.ok(!kinds.has("node_modules/pkg/index.js"), "excluded directory content omitted");
+    assert.ok(!kinds.has("dist"), "excluded untracked dir omitted");
+    assert.ok(!kinds.has("dist/out.js"));
+    assert.ok(!kinds.has("src/dist"), "excluded path segment omits nested dir");
+    assert.ok(!kinds.has("src/dist/generated.js"), "excluded nested path segment omits file");
+    assert.ok(!entries.some((entry) => entry.path.split("/").includes(".git")), ".git never indexed");
+    assert.ok(entries.every((entry) => !entry.path.endsWith("/")), "directories have no trailing slash");
+    assert.deepEqual(entries.map((entry) => entry.path), [...kinds.keys()].sort(), "deterministic sorted order");
+    const again = await readGitWorkspaceEntries(request, { signal: signal(), timeoutMs: 5000 });
+    assert.deepEqual(again, entries, "repeated reads are deterministic");
+
+    const capped = await readGitWorkspaceEntries({ ...request, maxEntries: 3 }, { signal: signal(), timeoutMs: 5000 });
+    assert.equal(capped.length, 3, "maxEntries caps the sorted result");
+    assert.deepEqual(capped.map((entry) => entry.path), entries.slice(0, 3).map((entry) => entry.path));
+
+    const unfiltered = await readGitWorkspaceEntries({ ...request, excludedDirectories: [] }, { signal: signal(), timeoutMs: 5000 });
+    assert.ok(unfiltered.some((entry) => entry.path === "node_modules/pkg/index.js"), "untracked non-ignored excluded dirs appear only when not excluded");
+    assert.ok(unfiltered.some((entry) => entry.path === "dist/out.js"));
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(repo, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: workspace rooted at a repository subdirectory is relative to cwd", { skip: !gitAvailable }, async () => {
+  const otherHome = await tmpDir("host-git-sub-home-");
+  const repo = await tmpDir("host-git-sub-repo-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    await initGitRepo(repo);
+    await write(repo, "root.txt", "root");
+    await write(repo, "sub/a.txt", "a");
+    await write(repo, "sub/deep/b.txt", "b");
+    await write(repo, "sub/untracked.txt", "u");
+    await git(repo, ["add", "root.txt", "sub/a.txt", "sub/deep/b.txt"]);
+    await git(repo, ["commit", "-q", "-m", "init"]);
+    const sub = path.join(repo, "sub");
+    const entries = await readGitWorkspaceEntries({
+      kind: "tree",
+      root: sub,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      timeBudgetMs: 1000
+    }, { signal: signal(), timeoutMs: 5000 });
+    assert.deepEqual(entries, [
+      { path: "a.txt", kind: "file" },
+      { path: "deep", kind: "directory" },
+      { path: "deep/b.txt", kind: "file" },
+      { path: "untracked.txt", kind: "file" }
+    ]);
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(repo, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: empty repository yields an empty index without BFS fallback", { skip: !gitAvailable }, async () => {
+  const otherHome = await tmpDir("host-git-empty-home-");
+  const repo = await tmpDir("host-git-empty-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    await initGitRepo(repo);
+    const request = { kind: "tree", root: repo, maxEntries: 8000, excludedDirectories: [], timeBudgetMs: 1000 };
+    const direct = await readGitWorkspaceEntries(request, { signal: signal(), timeoutMs: 5000 });
+    assert.deepEqual(direct, [], "empty repo returns [] rather than null");
+    let bfsCalls = 0;
+    const search = new WorkspaceFileSearch(repo, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: true
+    }, async (req, s) => {
+      bfsCalls += 1;
+      return localRead(req, s);
+    });
+    assert.deepEqual(await search.list("anything", signal()), []);
+    assert.equal(bfsCalls, 0, "empty git index is terminal; BFS is not run");
+    search.dispose();
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(repo, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: non-git workspace falls back to BFS and diagnostics stay opt-in", async () => {
+  const otherHome = await tmpDir("host-git-nonrepo-home-");
+  const proj = await tmpDir("host-git-nonrepo-");
+  const oldHome = process.env.HOME;
+  const oldDiag = process.env[FILE_REFERENCE_DIAGNOSTIC_ENV];
+  process.env.HOME = otherHome;
+  try {
+    await write(proj, "src/a.ts");
+    const request = { kind: "tree", root: proj, maxEntries: 8000, excludedDirectories: [], timeBudgetMs: 1000 };
+    assert.equal(await readGitWorkspaceEntries(request, { signal: signal(), timeoutMs: 5000 }), null);
+
+    let bfsCalls = 0;
+    const read = async (req, s) => {
+      bfsCalls += 1;
+      return localRead(req, s);
+    };
+    const config = { maxResults: 20, maxEntries: 8000, excludedDirectories: [], gitAware: true };
+    delete process.env[FILE_REFERENCE_DIAGNOSTIC_ENV];
+    const originalStderrWrite = process.stderr.write;
+    const quiet = [];
+    process.stderr.write = (chunk) => { quiet.push(String(chunk)); return true; };
+    let rows;
+    let search;
+    try {
+      search = new WorkspaceFileSearch(proj, config, read);
+      rows = await search.list("a", signal());
+    } finally {
+      process.stderr.write = originalStderrWrite;
+      search?.dispose();
+    }
+    assert.equal(bfsCalls, 1, "non-git workspace falls back to one BFS read");
+    assert.ok(rows.some((row) => row.path === "src/a.ts"));
+    assert.ok(!quiet.join("").includes("file-reference-local:diag"), "quiet by default");
+
+    process.env[FILE_REFERENCE_DIAGNOSTIC_ENV] = "1";
+    const noisy = [];
+    process.stderr.write = (chunk) => { noisy.push(String(chunk)); return true; };
+    let search2;
+    try {
+      search2 = new WorkspaceFileSearch(proj, config, read);
+      await search2.list("a", signal());
+    } finally {
+      process.stderr.write = originalStderrWrite;
+      search2?.dispose();
+    }
+    const logs = noisy.join("");
+    assert.ok(logs.includes("git_index_fallback"), "fallback diagnostic enabled by env");
+    assert.ok(logs.includes("git_fallback_bfs"));
+    assert.equal(bfsCalls, 2);
+  } finally {
+    if (oldDiag === undefined) delete process.env[FILE_REFERENCE_DIAGNOSTIC_ENV];
+    else process.env[FILE_REFERENCE_DIAGNOSTIC_ENV] = oldDiag;
+    process.env.HOME = oldHome;
+    await fs.rm(proj, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: argument vector, missing git, runner failure and oversized output fall back", async () => {
+  const otherHome = await tmpDir("host-git-fake-home-");
+  const proj = await tmpDir("host-git-fake-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    const request = { kind: "tree", root: proj, maxEntries: 8000, excludedDirectories: ["node_modules"], timeBudgetMs: 123 };
+    let seen = null;
+    const entries = await readGitWorkspaceEntries(request, {
+      signal: signal(),
+      timeoutMs: 123,
+      maxBufferBytes: 1024,
+      runGit: async (args, opts) => {
+        seen = { args, opts };
+        return "a.txt\0src/b.js\0";
+      }
+    });
+    assert.deepEqual(seen.args, ["-C", proj, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], "array args, no shell concatenation");
+    assert.equal(seen.opts.timeoutMs, 123);
+    assert.equal(seen.opts.maxBufferBytes, 1024);
+    assert.ok(seen.opts.signal instanceof AbortSignal);
+    assert.deepEqual(entries, [
+      { path: "a.txt", kind: "file" },
+      { path: "src", kind: "directory" },
+      { path: "src/b.js", kind: "file" }
+    ]);
+
+    const missing = await readGitWorkspaceEntries(request, {
+      signal: signal(),
+      runGit: async () => {
+        const error = new Error("spawn git ENOENT");
+        error.code = "ENOENT";
+        throw error;
+      }
+    });
+    assert.equal(missing, null, "missing git silently returns null");
+
+    const oversized = await readGitWorkspaceEntries(request, {
+      signal: signal(),
+      maxBufferBytes: 4,
+      runGit: async () => "too-large-output\0"
+    });
+    assert.equal(oversized, null, "output over maxBuffer falls back");
+
+    const capError = await readGitWorkspaceEntries(request, {
+      signal: signal(),
+      runGit: async () => {
+        const error = new Error("stdout maxBuffer length exceeded");
+        error.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        throw error;
+      }
+    });
+    assert.equal(capError, null, "runner maxBuffer error falls back");
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(proj, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: timed-out Git read falls back to BFS within budget", async () => {
+  const otherHome = await tmpDir("host-git-timeout-home-");
+  const proj = await tmpDir("host-git-timeout-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    await write(proj, "src/a.ts");
+    const request = { kind: "tree", root: proj, maxEntries: 8000, excludedDirectories: [], timeBudgetMs: 25 };
+    const started = Date.now();
+    const direct = await readGitWorkspaceEntries(request, {
+      signal: signal(),
+      timeoutMs: 25,
+      runGit: () => new Promise(() => {})
+    });
+    assert.equal(direct, null, "hung runner times out to null");
+    assert.ok(Date.now() - started < 500, "timeout is bounded by the scan budget");
+
+    let bfsCalls = 0;
+    const search = new WorkspaceFileSearch(proj, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: true
+    }, async (req, s) => {
+      bfsCalls += 1;
+      return localRead(req, s);
+    }, {
+      scanBudgetMs: 25,
+      gitRead: (req, opts) => readGitWorkspaceEntries(req, { ...opts, runGit: () => new Promise(() => {}) })
+    });
+    const rows = await search.list("a", signal());
+    assert.equal(bfsCalls, 1, "timeout falls back to BFS");
+    assert.ok(rows.some((row) => row.path === "src/a.ts"));
+    search.dispose();
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(proj, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: abort signal cancels in-flight Git reads", async () => {
+  const otherHome = await tmpDir("host-git-abort-home-");
+  const proj = await tmpDir("host-git-abort-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    const request = { kind: "tree", root: proj, maxEntries: 8000, excludedDirectories: [], timeBudgetMs: 5000 };
+    const controller = new AbortController();
+    let runnerStarted = false;
+    const pending = readGitWorkspaceEntries(request, {
+      signal: controller.signal,
+      timeoutMs: 5000,
+      runGit: (args, opts) => new Promise((resolve, reject) => {
+        runnerStarted = true;
+        opts.signal.addEventListener("abort", () => reject(opts.signal.reason), { once: true });
+      })
+    });
+    setTimeout(() => controller.abort(new Error("cancel-test")), 10);
+    await assert.rejects(pending, /cancel-test/);
+    assert.equal(runnerStarted, true);
+
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already-aborted"));
+    let called = false;
+    await assert.rejects(readGitWorkspaceEntries(request, {
+      signal: preAborted.signal,
+      runGit: async () => {
+        called = true;
+        return "";
+      }
+    }), /already-aborted/);
+    assert.equal(called, false, "pre-aborted signal never spawns a runner");
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(proj, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: gitAware false, remote-host gating and invalid config never invoke Git", async () => {
+  const otherHome = await tmpDir("host-git-off-home-");
+  const proj = await tmpDir("host-git-off-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = otherHome;
+  try {
+    await write(proj, "src/a.ts");
+    const read = async (req, s) => localRead(req, s);
+    let gitCalls = 0;
+    const fakeGit = async () => {
+      gitCalls += 1;
+      return [{ path: "git-only.txt", kind: "file" }];
+    };
+    const s1 = new WorkspaceFileSearch(proj, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: false
+    }, read, { gitRead: fakeGit });
+    let rows = await s1.list("a", signal());
+    assert.equal(gitCalls, 0, "gitAware:false uses BFS");
+    assert.ok(rows.some((row) => row.path === "src/a.ts"));
+    s1.dispose();
+
+    const s2 = new WorkspaceFileSearch(proj, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: true
+    }, read, { gitAware: false, gitRead: fakeGit });
+    rows = await s2.list("a", signal());
+    assert.equal(gitCalls, 0, "options.gitAware:false models a remote execution host and forces BFS");
+    assert.ok(rows.some((row) => row.path === "src/a.ts"));
+    s2.dispose();
+
+    const s3 = new WorkspaceFileSearch(proj, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: true
+    }, read, { gitRead: fakeGit });
+    rows = await s3.list("git", signal());
+    assert.equal(gitCalls, 1, "gitAware:true invokes the injected Git reader");
+    assert.ok(rows.some((row) => row.path === "git-only.txt"));
+    s3.dispose();
+
+    assert.throws(() => LocalFileReferenceService.Config({ gitAware: "yes" }), "schema rejects non-boolean gitAware");
+    assert.throws(() => new WorkspaceFileSearch(proj, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      gitAware: "yes"
+    }, read), /gitAware must be a boolean/);
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(proj, { recursive: true, force: true });
+    await fs.rm(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("git index: home workspace stays shallow and never runs Git even with gitAware true", { skip: !gitAvailable }, async () => {
+  const home = await tmpDir("host-git-home-mode-");
+  const oldHome = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    await write(home, "README.md");
+    await write(home, "visible/child.txt");
+    await write(home, "visible/nested/deep.txt");
+    await initGitRepo(home);
+    await git(home, ["add", "README.md", "visible/child.txt", "visible/nested/deep.txt"]);
+    await git(home, ["commit", "-q", "-m", "init"]);
+
+    let homeDirGitCalls = 0;
+    const direct = await readGitWorkspaceEntries({
+      kind: "tree",
+      root: home,
+      maxEntries: 8000,
+      excludedDirectories: [],
+      timeBudgetMs: 1000
+    }, {
+      signal: signal(),
+      runGit: async () => {
+        homeDirGitCalls += 1;
+        return "README.md\0";
+      }
+    });
+    assert.equal(direct, null, "Git reader refuses home root");
+    assert.equal(homeDirGitCalls, 0);
+
+    let gitCalls = 0;
+    const requests = [];
+    const read = async (req, s) => {
+      requests.push(req);
+      return localRead(req, s);
+    };
+    const search = new WorkspaceFileSearch(home, {
+      maxResults: 20,
+      maxEntries: 8000,
+      excludedDirectories: ["node_modules"],
+      gitAware: true
+    }, read, {
+      gitRead: async () => {
+        gitCalls += 1;
+        return [{ path: "git-only.txt", kind: "file" }];
+      }
+    });
+    let rows = await search.list("child", signal());
+    assert.equal(gitCalls, 0, "home workspace never attempts Git");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].kind, "shallow");
+    assert.ok(rows.some((row) => row.path === "visible/child.txt"));
+    rows = await search.list("deep", signal());
+    assert.deepEqual(rows, [], "home shallow still omits depth-2 files");
+    assert.equal(gitCalls, 0);
+    search.dispose();
+  } finally {
+    process.env.HOME = oldHome;
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Unified apply / verify / rollback controller for the DSH slash/@ input performance patch
-// Pinned to DSH 0.4.0-rc.1. Refuses to touch any target when the installed
+// Package 0.0.2; pinned to DSH 0.4.0-rc.1 / 0.4.0-rc.2. Refuses to touch any target when the installed
 // version or a payload hash differs; delegates file edits to the host and
 // client patchers stored in ./payload (each of which has its own SHA preflight).
 //
@@ -16,7 +16,9 @@ const PAYLOAD = path.join(HERE, "payload");
 const HOST_TOOL = path.join(PAYLOAD, "host", "apply_host_patch.mjs");
 const CLIENT_TOOL = path.join(PAYLOAD, "client", "client_input_patch.py");
 const HOST_LIB_REL = "node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js";
-const DSH_VERSION = "0.4.0-rc.1";
+const SUPPORTED_DSH_VERSIONS = ["0.4.0-rc.1", "0.4.0-rc.2"];
+const DSH_VERSION = SUPPORTED_DSH_VERSIONS[0];
+const PACKAGE_VERSION = "0.0.2";
 const HOME_DIR = process.env.HOME ?? "/root";
 const DEFAULT_ROOT = path.join(HOME_DIR, ".npm-global", "lib", "node_modules", "@deepseek-ai", "dsh");
 const DEFAULT_PROFILE = path.join(HOME_DIR, ".dsh", "profiles", "web", "cordis.patch.yml");
@@ -90,7 +92,7 @@ function preflightVersion() {
   let pkg;
   try { pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")); } catch (e) { return [`cannot parse ${pkgPath}: ${e.message}`]; }
   if (pkg.name !== "@deepseek-ai/dsh") return [`unexpected DSH package name ${pkg.name}`];
-  if (pkg.version !== DSH_VERSION) return [`version mismatch: installed ${pkg.version}, patch expects ${DSH_VERSION}; refusing to patch`];
+  if (!SUPPORTED_DSH_VERSIONS.includes(pkg.version)) return [`version mismatch: installed ${pkg.version}, patch expects ${SUPPORTED_DSH_VERSIONS.join(" or ")}; refusing to patch`];
   return [];
 }
 
@@ -130,7 +132,7 @@ function summary() {
   const errors = [...preflightVersion(), ...verifyPayload()];
   let installedVersion = DSH_VERSION;
   try { installedVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version ?? DSH_VERSION; } catch { /* keep expected version label */ }
-  const out = { root, profile, dshVersion: installedVersion, errors, host: null, profileBlock: null, client: [], ok: false };
+  const out = { root, profile, dshVersion: installedVersion, supportedDshVersions: SUPPORTED_DSH_VERSIONS, errors, host: null, profileBlock: null, client: [], ok: false };
   if (errors.length) return out;
   const h = host("check");
   if (h.error) { errors.push(h.error); return out; }
@@ -140,7 +142,7 @@ function summary() {
   const c = client("check");
   if (c.error) { errors.push(c.error); return out; }
   out.client = c.data.targets.map((t) => ({ id: t.id, status: t.status, sha256: t.sha256 }));
-  for (const s of out.host === "pristine" || out.host === "patched" ? [] : [`host status ${out.host}`]) errors.push(s);
+  for (const s of ["pristine", "patched", "legacy_patched"].includes(out.host) ? [] : [`host status ${out.host}`]) errors.push(s);
   if (out.profileBlock && !["managed_block_present", "no_managed_block"].includes(out.profileBlock)) errors.push(`profile status ${out.profileBlock}`);
   for (const t of out.client) if (!["pristine", "patched"].includes(t.status)) errors.push(`client ${t.id} status ${t.status}`);
   out.ok = errors.length === 0;
@@ -170,7 +172,7 @@ function fail(s, code, error, extra = {}) {
 }
 
 const s0 = summary();
-if (opts.mode === "check") { print(s0, { status: isPatched(s0) ? "patched" : isPristine(s0) ? "pristine" : "mixed" }); process.exit(s0.ok ? 0 : 1); }
+if (opts.mode === "check") { print(s0, { status: !s0.ok ? "invalid" : isPatched(s0) ? "patched" : isPristine(s0) ? "pristine" : "mixed" }); process.exit(s0.ok ? 0 : 1); }
 if (!s0.ok) fail(s0, 2, "preflight failed; nothing was modified");
 
 if (opts.mode === "verify") {
@@ -180,7 +182,7 @@ if (opts.mode === "verify") {
 }
 
 if (opts.mode === "apply") {
-  const needHost = s0.host === "pristine";
+  const needHost = s0.host !== "patched";
   const needProfile = s0.profileBlock === "no_managed_block";
   const needClient = s0.client.some((t) => t.status === "pristine");
   if (!needHost && !needProfile && !needClient) {
@@ -210,12 +212,22 @@ if (opts.mode === "apply") {
     if (!s1.ok) throw new Error(`post-apply state invalid: ${s1.errors.join("; ")}`);
     if (!isPatched(s1)) throw new Error("post-apply state is not fully patched");
     const prev = readState();
+    const discoveredClientRoot = findBackupWithClientState();
+    const clientBackupDir = needClient
+      ? path.join(backupDir, "client")
+      : [
+          prev?.clientBackupDir,
+          prev?.backupDir ? path.join(prev.backupDir, "client") : null,
+          discoveredClientRoot ? path.join(discoveredClientRoot, "client") : null,
+        ].find((dir) => dir && hasClientStateDir(dir)) ?? null;
+    const payload = JSON.parse(fs.readFileSync(path.join(PAYLOAD, "manifest.json"), "utf8"));
     const manifest = {
-      patchId: "dsh-slash-at-perf", dshVersion: DSH_VERSION, appliedAt: new Date().toISOString(),
-      root, profile, backupDir, before: s0, after: s1, warnings,
+      patchId: "dsh-slash-at-perf", packageVersion: payload.packageVersion ?? PACKAGE_VERSION,
+      dshVersion: s0.dshVersion, supportedDshVersions: SUPPORTED_DSH_VERSIONS, appliedAt: new Date().toISOString(),
+      root, profile, backupDir, clientBackupDir, before: s0, after: s1, warnings,
     };
     fs.writeFileSync(path.join(backupDir, "integration-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-    writeState({ root, profile, backupDir, appliedAt: manifest.appliedAt, previous: prev?.backupDir ?? null });
+    writeState({ root, profile, backupDir, clientBackupDir, packageVersion: manifest.packageVersion, appliedAt: manifest.appliedAt, previous: prev?.backupDir ?? null });
     print(s1, { status: "applied", backupDir, details: warnings });
     process.exit(0);
   } catch (e) {
@@ -253,15 +265,26 @@ function findBackupWithClientState() {
   }
   return undefined;
 }
+function hasClientStateDir(dir) {
+  try { return fs.readdirSync(dir).some((name) => name.endsWith(".state.json")); } catch { return false; }
+}
 
 if (opts.mode === "rollback") {
   if (isPristine(s0)) { print(s0, { status: "already-pristine" }); process.exit(0); }
   const st = readState();
-  const backupDir = opts.backup_dir ? path.resolve(opts.backup_dir) : (st?.backupDir ?? findBackupWithClientState());
+  const requestedBackup = opts.backup_dir ? path.resolve(opts.backup_dir) : undefined;
+  const discoveredBackup = findBackupWithClientState();
+  const backupDir = requestedBackup ?? (st?.backupDir ?? discoveredBackup);
   const clientPatched = s0.client.some((t) => t.status === "patched");
   if (clientPatched) {
-    if (!backupDir) fail(s0, 1, "client is patched but no backup directory is known; pass --backup-dir");
-    const r = client("rollback", path.join(backupDir, "client"));
+    const clientDir = [
+      requestedBackup ? path.join(requestedBackup, "client") : null,
+      st?.clientBackupDir ?? null,
+      st?.backupDir ? path.join(st.backupDir, "client") : null,
+      discoveredBackup ? path.join(discoveredBackup, "client") : null,
+    ].find((dir) => dir && hasClientStateDir(dir));
+    if (!clientDir) fail(s0, 1, "client is patched but no backup directory is known; pass --backup-dir", { backupDir });
+    const r = client("rollback", clientDir);
     if (r.error) fail(s0, 1, `client rollback failed (host untouched): ${r.error}`, { backupDir });
     const sc = client("check");
     if (sc.error || sc.data.targets.some((t) => t.status !== "pristine")) fail(summary(), 1, "client rollback did not restore pristine client bundles (host untouched)", { backupDir });

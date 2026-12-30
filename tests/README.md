@@ -1,5 +1,7 @@
 # Tests and verification
 
+Matrix for patch package 0.0.2 (DSH `0.4.0-rc.1` / `0.4.0-rc.2`).
+
 All tests run against temporary copies or explicitly supplied targets. None of the
 scripts in this repository starts, stops, or restarts `dsh web`, and the tests never
 write to the real installation unless you explicitly point `--root`/`--lib` at it.
@@ -8,7 +10,7 @@ write to the real installation unless you explicitly point `--root`/`--lib` at i
 
 - Node.js with built-in `node:test` and `--check` support.
 - Python 3 for `client_input_patch.py`.
-- An installed `@deepseek-ai/dsh@0.4.0-rc.1` (or an isolated copy of it) for tests
+- An installed `@deepseek-ai/dsh@0.4.0-rc.1` or `0.4.0-rc.2` (or an isolated copy) for tests
   that import DSH packages or patch a root.
 - `js-yaml` resolvable for host tests. In a temporary clone, symlink the installed
   `node_modules` into `scripts/host/` (gitignored):
@@ -22,9 +24,13 @@ write to the real installation unless you explicitly point `--root`/`--lib` at i
 
 ## Host unit tests
 
-11 `node:test` cases covering shallow traversal, entry/time caps, symlinks and
-permission errors, home routing, TTL/stale-while-refresh behavior, concurrent scan
-dedupe, defaults, and config parsing:
+20 `node:test` cases: the original 11 covering shallow traversal, entry/time caps,
+symlinks and permission errors, home routing, TTL/stale-while-refresh behavior,
+concurrent scan dedupe, defaults, and config parsing, plus 9 Git-aware cases
+covering tracked/untracked/ignored files, repository-subdirectory relative paths,
+derived directories, exclusions, `maxEntries`, empty repositories, fallback paths
+(non-repo, missing git, runner failure, timeout, oversized output, `gitAware: false`),
+abort cancellation, and home workspaces never invoking Git:
 
 ```bash
 node --test scripts/host/test_host_patch.mjs
@@ -80,6 +86,19 @@ Expected states: `pristine` → `applied` → `verified` → `already-applied` �
 `rolled-back` → `pristine`. The profile fragment is written inside
 `file-reference-local-perf (dsh-slash-at-perf)` markers.
 
+## Integration fake-root test (rc.1 + rc.2)
+
+Builds isolated temporary fake installs and profiles from pristine files read from
+`--source-root` (read-only, never modified), then exercises check/apply/verify/
+already-applied/rollback for both `0.4.0-rc.1` and `0.4.0-rc.2`, legacy v0.0.1
+managed profile/host/state upgrades, version guards (unknown versions), target and
+payload hash tamper with zero writes, and plugin-patcher deploy upgrade/idempotence/
+rollback:
+
+```bash
+node scripts/integration/test_fake_root.mjs --source-root <read-only pristine DSH root>
+```
+
 ## Syntax checks
 
 ```bash
@@ -93,6 +112,7 @@ node --check scripts/client/bench_browser.mjs
 node --check scripts/integration/apply.mjs
 node --check scripts/integration/build_payload.mjs
 node --check scripts/integration/deploy.mjs
+node --check scripts/integration/test_fake_root.mjs
 python3 -m py_compile scripts/client/client_input_patch.py
 bash -n scripts/apply.sh scripts/verify.sh scripts/rollback.sh scripts/host/run_checks.sh
 ```

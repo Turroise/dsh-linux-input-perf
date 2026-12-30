@@ -13,10 +13,16 @@ The patch modifies only local files:
 
 Nothing in the runtime patch opens network connections, collects telemetry, or
 changes credentials. Benchmark scripts use a local loopback connection only.
+The optional Git-aware index only runs a local read-only `git -C <cwd> ls-files -z
+--cached --others --exclude-standard` for local non-home project workspaces, with
+an argument vector (no shell), a timeout, an output cap, and abort-signal
+cancellation; failures silently fall back to BFS. It never writes to the Git index,
+never uses a shell, and diagnostics are emitted only when
+`DSH_FILE_REFERENCE_DIAGNOSTIC=1`.
 
 ## Guard rails
 
-- Version pins: DSH root and target packages must be `0.4.0-rc.1`.
+- Version pins (package 0.0.2): DSH root and target packages must be `0.4.0-rc.1` or `0.4.0-rc.2`.
 - Hash pins: upstream file SHA-256 values are verified before any write; payload
   files are pinned in `manifest.json`; the integration controller re-verifies the
   manifest. Any mismatch exits non-zero with zero writes.

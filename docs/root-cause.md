@@ -1,6 +1,6 @@
 # Root cause analysis
 
-Target: `@deepseek-ai/dsh@0.4.0-rc.1`, host-side `@deepseek-ai/dsh-file-reference-local` and the
+Package 0.0.2 targets `@deepseek-ai/dsh@0.4.0-rc.1` and `0.4.0-rc.2`, host-side `@deepseek-ai/dsh-file-reference-local` and the
 client input-trigger / `@`-reference bundles. Measurements below come from the patch's
 own benchmark harness (see [benchmarks.md](benchmarks.md)).
 
@@ -57,7 +57,12 @@ keystroke and a 200+ ms rescan after anything invalidates the cache.
 2. **Cheaper index lifecycle** — 8,000-entry cap, 300 ms scan budget, 30 s TTL,
    stale-while-refresh, concurrent scan deduplication, and `invalidate()` no longer
    drops a fresh index. A 24-entry excluded-directory list keeps large caches out.
-3. **Client-side coalescing** — non-empty `@` queries are debounced by 120 ms
+3. **Optional Git-aware project index** — for local non-home project workspaces
+   (`gitAware` default `true`), tracked and untracked non-ignored files are listed
+   through a read-only `git ls-files -z` invocation with timeout, output cap, and
+   cancellation; `.gitignore` is respected and any failure falls back to BFS. Home
+   workspaces remain shallow BFS and remote execution hosts remain BFS.
+4. **Client-side coalescing** — non-empty `@` queries are debounced by 120 ms
    (leading empty query stays immediate), intermediate keystrokes cancel pending
    fetches, and the last successful result is cached per session and exact request
    key so the menu can render cached rows before the live RPC settles.

@@ -6,6 +6,11 @@
   config:
     maxResults: 20
     maxEntries: 8000
+    # Optional Git-aware index for local non-home project workspaces (default true).
+    # Set to false to force the bounded BFS workspace walk. Home-directory
+    # workspaces always use shallow BFS, and remote execution hosts always use
+    # BFS regardless of this setting.
+    gitAware: true
     excludedDirectories:
       # Built-in defaults retained verbatim (setting this array overrides defaults).
       - .git

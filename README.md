@@ -1,6 +1,6 @@
-# DSH Slash / @ 输入性能修复（0.4.0-rc.1）
+# DSH Slash / @ 输入性能修复（0.0.2 · 支持 0.4.0-rc.1 / 0.4.0-rc.2）
 
-> 社区补丁，非 DeepSeek 官方项目。目标版本：`@deepseek-ai/dsh@0.4.0-rc.1`。
+> 社区补丁，非 DeepSeek 官方项目。目标版本：`@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`。
 > 适用于 DSH 在 Linux 家目录（或大型 Linux 目录树）作为工作区时的文件索引与 slash/`@` 输入路径。
 
 ## 解决什么问题
@@ -26,23 +26,24 @@
    - 工作区为 `os.homedir()` 时使用浅层索引：只索引顶层和一层非隐藏子目录，硬上限 2,000 条 / 100 ms；显式 `@.dsh/` 等带 `/` 的目录查询不受影响。
    - 默认索引上限 8,000 条、扫描预算 300 ms；索引 TTL 30 秒，过期查询立即返回旧索引并只触发一次共享后台刷新；并发查询共享扫描；`invalidate()` 在索引新鲜时为空操作。
    - 24 个缓存/工具链目录排除项（如 `node_modules`、`.cache`、`.conda`、`.npm`、`.vscode-server`、`.rustup`、`.local` 等）；有意不排除 `.dsh`，以保留 `@.dsh/` 导航。
-   - `apply_host_patch.mjs` 使用完整文件替换 + profile 托管配置块，校验原始/补丁后哈希，备份并支持幂等应用与逐字节回滚。
+   - **可选 Git 感知索引（`.git` 仅作辅助优化）**：本地执行主机、非家目录项目工作区且配置 `gitAware` 不为 `false`（默认 `true`）时，用 `git -C <cwd> ls-files -z --cached --others --exclude-standard`（参数数组、不经 shell）枚举已跟踪和未跟踪且未被 `.gitignore` 忽略的文件，派生出祖先目录条目（`kind: 'directory'`，无尾斜杠；文件为 `kind: 'file'`），应用同一 `excludedDirectories` 与 `maxEntries` 并做确定性排序。命令设置约 300 ms 扫描预算超时、输出上限和取消信号；git 不存在、非 Git 仓库、失败、超时或输出过大时静默返回 `null` 并回退现有 BFS；空 Git 仓库返回空索引而不回退。家目录工作区始终走浅层 BFS，远程 execution host 始终走 BFS，均不启用 Git 索引；因此**在家目录初始化 `.git` 并不会让 `~` 工作区走 Git 索引**，此优化只对项目仓库工作区生效。诊断仅在 `DSH_FILE_REFERENCE_DIAGNOSTIC=1` 时输出。配置片段包含 `gitAware: true`，可在 profile 托管块中改为 `false` 关闭（若重新执行 apply，托管块会被标准片段重写；需要长期关闭时请同步修改配置片段或手动保留改动）。
+   - `apply_host_patch.mjs` 使用完整文件替换 + profile 托管配置块，校验原始/补丁后哈希，备份并支持幂等应用与逐字节回滚；可识别 v0.0.1 已打补丁的主机文件哈希并在升级时备份后原地更新。
 2. **客户端（`scripts/client/`）**
    - `client_input_patch.py` 对两个内建客户端 bundle 做精确锚点替换：`dsh-client-input-trigger` 支持可选的 `debounceMs` 与 `cachedCandidates`；`dsh-client-ui-reference` 的 `@` source 设置 120 ms 防抖，并为「同一会话 + 完全相同的请求」缓存上一次成功结果。
    - 空 query（刚按下 `@`）立即请求，只有非空 query 才做尾随防抖；不添加 `warm`/预取钩子，`fileReferences/list` 仍只在 `@` 菜单激活时发出。
    - 带版本、目标包版本与上游 SHA-256 守卫，支持 `--check` / `--apply` / `--rollback`，原子写入并保留备份。
 3. **集成安装/验证/回滚（`scripts/integration/`）**
-   - `apply.mjs` 提供 `check` / `apply` / `verify` / `rollback` / `hook`；统一校验 DSH 版本、payload 清单（6 个文件 SHA-256）和目标文件哈希，不匹配即 exit 2 且零写入；状态指针位于 profile 同目录的 `.slash-at-perf-state/`；回滚固定先 client、失败即停，再 host。
-   - `deploy.mjs` 可选择把负载与控制器部署到 `~/.dsh/plugin-patcher/patches/dsh-slash-at-perf/`，并在 `post-upgrade.sh` 中维护托管块，使升级后按相同守卫重放；`hook` 在版本或哈希不匹配时跳过而不盲目修改。
+   - `apply.mjs` 提供 `check` / `apply` / `verify` / `rollback` / `hook`；统一校验 DSH 版本（`0.4.0-rc.1` / `0.4.0-rc.2`）、payload 清单（6 个文件 SHA-256）和目标文件哈希，不匹配即 exit 2 且零写入；状态指针位于 profile 同目录的 `.slash-at-perf-state/`；回滚固定先 client、失败即停，再 host。兼容从公开 v0.0.1 托管块、状态指针与旧补丁状态升级：旧主机补丁哈希显示为 `legacy_patched` 并在备份后原地更新，client 已打补丁时保留原 client 备份指针以便回滚。
+   - `deploy.mjs` 可选择把负载与控制器部署到 `~/.dsh/plugin-patcher/patches/dsh-slash-at-perf/`，并在 `post-upgrade.sh` 中维护托管块，使升级后按相同守卫重放；`hook` 在版本或哈希不匹配时跳过而不盲目修改。升级已有部署前会备份旧 `post-upgrade.sh` 与旧负载目录、保留 `.state`，支持 `--rollback <backup-root>` 逐字节回滚。
    - 顶层 `scripts/apply.sh`、`verify.sh`、`rollback.sh` 是便捷入口。
 
 ## 支持的 DSH 版本
 
-当前发布快照仅支持 `@deepseek-ai/dsh@0.4.0-rc.1`。安装器与客户端补丁都会检查 DSH 根 `package.json`、目标包版本和上游文件哈希；其他版本会被拒绝，需要重新移植并更新哈希清单。`0.4.0-rc.2` 中三个目标 bundle 的 SHA-256 与 rc.1 相同，但本版本的版本守卫尚未放行 rc.2；DSH 自动升级也会覆盖已打补丁的安装文件，遇到升级请先运行 `node scripts/integration/apply.mjs check` 复查。
+当前发布（0.0.2）支持 `@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`。安装器与客户端补丁都会检查 DSH 根 `package.json`、目标包版本与上游文件哈希：三个目标文件的 SHA-256 在 `0.4.0-rc.1` 和 `0.4.0-rc.2` 中相同；其他未知或更高版本会被拒绝，需要重新移植并更新哈希清单。DSH 自动升级也可能覆盖已打补丁的安装文件，遇到升级请先运行 `node scripts/integration/apply.mjs check` 复查（只读）。
 
 ## 快速开始
 
-前置：已安装 `@deepseek-ai/dsh@0.4.0-rc.1`，并具备 Node.js 与 Python 3。默认路径：
+前置：已安装 `@deepseek-ai/dsh@0.4.0-rc.1` 或 `0.4.0-rc.2`，并具备 Node.js 与 Python 3。默认路径：
 
 - DSH 根：`$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh`
 - profile：`$HOME/.dsh/profiles/web/cordis.patch.yml`
@@ -55,7 +56,7 @@ bash scripts/apply.sh --backup-dir /path/to/backup
 
 # 2) 只读校验（仅接受 patched 状态）
 bash scripts/verify.sh
-node scripts/integration/apply.mjs check   # 只读状态：pristine / patched / mixed / invalid
+node scripts/integration/apply.mjs check   # 只读状态：pristine / patched / mixed / invalid（旧版已打补丁显示 legacy_patched）
 
 # 3) 可选：部署到 plugin-patcher，让升级后自动重放
 node scripts/integration/deploy.mjs --check
@@ -119,11 +120,15 @@ bash scripts/rollback.sh
 快速检查（脚本细节与前置条件见 [tests/README.md](tests/README.md)）：
 
 ```bash
-# 主机单元测试（11 项；在临时克隆中把已安装 DSH 的 node_modules 链接到 scripts/host/ 以解析依赖）
+# 主机单元测试（20 项：原 11 项 + 9 项 Git 感知索引/回退测试；需能解析 DSH node_modules）
 node --test scripts/host/test_host_patch.mjs
 
 # 主机重放测试：只操作临时副本
 node scripts/host/test_replay.mjs --lib scripts/host/pristine-lib-index.js --profile <无托管块的 cordis.patch.yml>
+
+# 集成隔离 fake-root 测试：在临时目录构造 rc.1 / rc.2 两套安装与 profile，
+# 覆盖 check/apply/verify/already-applied/rollback、旧版升级、版本/哈希守卫与 deploy 升级
+node scripts/integration/test_fake_root.mjs --source-root <只读的 pristine DSH 安装根>
 
 # 客户端补丁只读校验（对临时安装副本）
 python3 scripts/client/client_input_patch.py --root <temp-dsh-root> --check
@@ -132,9 +137,9 @@ node scripts/client/verify_client_patch.mjs --root <temp-dsh-root> --expect pris
 
 ---
 
-# DSH Slash / @ Input Performance Patch (0.4.0-rc.1)
+# DSH Slash / @ Input Performance Patch (0.0.2 · supports 0.4.0-rc.1 / 0.4.0-rc.2)
 
-> Community patch, not an official DeepSeek project. Target version: `@deepseek-ai/dsh@0.4.0-rc.1`.
+> Community patch, not an official DeepSeek project. Target versions: `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`.
 > Applies to DeepSeek Harness file indexing and the slash/`@` input path when a Linux home directory (or a large Linux tree) is used as the workspace.
 
 ## What problem it solves
@@ -160,23 +165,24 @@ Fix the Linux/home-directory file-index and slash/`@` input path as a **version-
    - When the workspace resolves to `os.homedir()`, index only the top level and one non-hidden level (hard cap 2,000 entries / 100 ms). Explicit directory queries such as `@.dsh/` still work.
    - Default index cap 8,000 entries, 300 ms scan budget; 30 s TTL with lazy stale-while-refresh; concurrent queries share one scan; `invalidate()` is a no-op while the index is fresh.
    - 24 excluded cache/toolchain directories (e.g. `node_modules`, `.cache`, `.conda`, `.npm`, `.vscode-server`, `.rustup`, `.local`). `.dsh` is intentionally not excluded so `@.dsh/` navigation keeps working.
-   - `apply_host_patch.mjs` does a full-file replacement plus a managed profile block, verifying pristine/patched hashes, backing up, and supporting idempotent apply and byte-exact revert.
+   - **Optional Git-aware index (`.git` as an auxiliary optimization only)**: for a local execution host on a non-home project workspace with `gitAware` not `false` (default `true`), run `git -C <cwd> ls-files -z --cached --others --exclude-standard` (argument array, never a shell) to enumerate tracked and untracked non-ignored files, derive ancestor directory entries (`kind: 'directory'`, no trailing slash; files are `kind: 'file'`), apply the same `excludedDirectories` and `maxEntries` limits, and sort deterministically. The command has a timeout reusing the ~300 ms scan budget, an output cap, and abort-signal cancellation. If git is missing, the directory is not a Git repository, the command fails or times out, or output is too large, it silently returns `null` and falls back to the existing BFS walk; an empty Git repository returns an empty index without falling back. Home-directory workspaces always use the shallow BFS and remote execution hosts always use BFS, never Git; **initializing `.git` in the home directory therefore does not switch `~` to the Git index** — this optimization applies only to project-repository workspaces. Diagnostics are emitted only when `DSH_FILE_REFERENCE_DIAGNOSTIC=1`. The config fragment sets `gitAware: true`; set it to `false` in the managed profile block to disable Git (a later `apply` rewrites the managed block from the fragment, so change the fragment too or keep the edit manually for a persistent opt-out).
+   - `apply_host_patch.mjs` does a full-file replacement plus a managed profile block, verifying pristine/patched hashes, backing up, and supporting idempotent apply and byte-exact revert. It recognizes the v0.0.1 patched host hash as `legacy_patched` and upgrades it in place with a backup.
 2. **Client side (`scripts/client/`)**
    - `client_input_patch.py` makes exact-anchor edits in two built-in client bundles: `dsh-client-input-trigger` gains optional `debounceMs` and `cachedCandidates`; the `dsh-client-ui-reference` `@` source sets a 120 ms debounce and caches the last successful result per session and exact request key.
    - The empty query (just `@`) is leading-edge; only non-empty queries use trailing debounce. No `warm`/prefetch hook is added, so `fileReferences/list` is still only requested while the `@` menu is active.
    - Version, target-package-version, and upstream SHA-256 guards; `--check` / `--apply` / `--rollback`; atomic writes with backups.
 3. **Integration controller (`scripts/integration/`)**
-   - `apply.mjs` provides `check` / `apply` / `verify` / `rollback` / `hook`. It validates the DSH version, the payload manifest (6 files with SHA-256), and target hashes; a mismatch exits 2 with zero writes. A state pointer lives in `.slash-at-perf-state/` beside the profile. Rollback is fixed to client first (stop on failure), then host.
-   - `deploy.mjs` optionally installs the payload and controller under `~/.dsh/plugin-patcher/patches/dsh-slash-at-perf/` and maintains a managed block in `post-upgrade.sh` so the patch replays after upgrades. `hook` skips instead of patching when version or hashes do not match.
+   - `apply.mjs` provides `check` / `apply` / `verify` / `rollback` / `hook`. It validates the DSH version (`0.4.0-rc.1` / `0.4.0-rc.2`), the payload manifest (6 files with SHA-256), and target hashes; a mismatch exits 2 with zero writes. A state pointer lives in `.slash-at-perf-state/` beside the profile. Rollback is fixed to client first (stop on failure), then host. It upgrades safely from the public v0.0.1 managed block, state pointer, and patched state: a v0.0.1 host hash is reported as `legacy_patched` and updated in place with a backup, and when client bundles are already patched the prior client backup pointer is preserved for rollback.
+   - `deploy.mjs` optionally installs the payload and controller under `~/.dsh/plugin-patcher/patches/dsh-slash-at-perf/` and maintains a managed block in `post-upgrade.sh` so the patch replays after upgrades. `hook` skips instead of patching when version or hashes do not match. Upgrading an existing deployment first backs up the old `post-upgrade.sh` and payload directory, preserves `.state`, and supports `--rollback <backup-root>` for byte-exact restore.
    - Top-level `scripts/apply.sh`, `verify.sh`, and `rollback.sh` are convenience wrappers.
 
 ## Supported DSH version
 
-This release snapshot supports `@deepseek-ai/dsh@0.4.0-rc.1` only. The installer and client patcher check the DSH root `package.json`, target package versions, and upstream file hashes; other versions are refused and require a deliberate re-port and updated hash pins. The three target bundles have the same SHA-256 in `0.4.0-rc.2`, but this release's version guard does not yet allow rc.2. DSH auto-upgrades can overwrite patched installation files; after an upgrade, re-check with `node scripts/integration/apply.mjs check`.
+This release (0.0.2) supports `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`. The installer and client patcher check the DSH root `package.json`, target package versions, and upstream file hashes: the three target files have identical SHA-256 values in `0.4.0-rc.1` and `0.4.0-rc.2`, while other unknown or newer versions are refused and require a deliberate re-port and updated hash pins. DSH auto-upgrades can also overwrite patched installation files; after an upgrade, re-check read-only with `node scripts/integration/apply.mjs check`.
 
 ## Quick start
 
-Prerequisites: `@deepseek-ai/dsh@0.4.0-rc.1` installed, Node.js, and Python 3. Defaults:
+Prerequisites: `@deepseek-ai/dsh@0.4.0-rc.1` or `0.4.0-rc.2` installed, Node.js, and Python 3. Defaults:
 
 - DSH root: `$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh`
 - profile: `$HOME/.dsh/profiles/web/cordis.patch.yml`
@@ -189,7 +195,7 @@ bash scripts/apply.sh --backup-dir /path/to/backup
 
 # 2) Read-only verification (accepts only the patched state)
 bash scripts/verify.sh
-node scripts/integration/apply.mjs check   # read-only: pristine / patched / mixed / invalid
+node scripts/integration/apply.mjs check   # read-only: pristine / patched / mixed / invalid (old patched state shows legacy_patched)
 
 # 3) Optional: deploy to plugin-patcher for post-upgrade replay
 node scripts/integration/deploy.mjs --check
@@ -253,11 +259,15 @@ Typical setup: DSH runs on Linux (possibly in a container or remote host) while 
 Quick checks (prerequisites and full commands in [tests/README.md](tests/README.md)):
 
 ```bash
-# Host unit tests (11 cases; in a temporary clone, link the installed DSH node_modules into scripts/host/)
+# Host unit tests (20 cases: original 11 + 9 Git-aware index/fallback tests; needs DSH node_modules resolvable)
 node --test scripts/host/test_host_patch.mjs
 
 # Host replay test on temporary copies
 node scripts/host/test_replay.mjs --lib scripts/host/pristine-lib-index.js --profile <cordis.patch.yml without managed block>
+
+# Integration fake-root test: builds temporary rc.1 and rc.2 installs/profiles and covers
+# check/apply/verify/already-applied/rollback, legacy upgrades, version/hash guards, and deploy upgrades
+node scripts/integration/test_fake_root.mjs --source-root <read-only pristine DSH install root>
 
 # Client patch read-only verification (against a temporary install copy)
 python3 scripts/client/client_input_patch.py --root <temp-dsh-root> --check

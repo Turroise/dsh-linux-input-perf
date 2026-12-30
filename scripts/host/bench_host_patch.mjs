@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Benchmark for the patched host file-reference-local index (0.4.0-rc.1).
+// Benchmark for the patched host file-reference-local index (0.4.0-rc.1 / 0.4.0-rc.2).
 // Run from scripts/host: node bench_host_patch.mjs [--out path.json]
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
@@ -45,7 +45,7 @@ async function timed(fn) {
 }
 
 const report = {
-  target: "@deepseek-ai/dsh@0.4.0-rc.1 dsh-file-reference-local/lib/index.js (patched)",
+  target: "@deepseek-ai/dsh@0.4.0-rc.1/0.4.0-rc.2 dsh-file-reference-local/lib/index.js (patched)",
   node: process.version,
   homedir: os.homedir(),
   config: { maxResults: config.maxResults, maxEntries: config.maxEntries, excludedDirectoriesCount: config.excludedDirectories.length },

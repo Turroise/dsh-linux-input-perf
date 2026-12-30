@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Versioned client-bundle patch for DSH 0.4.0-rc.1 slash/@ input performance.
+"""Versioned client-bundle patch (package 0.0.2) for DSH 0.4.0-rc.1 / 0.4.0-rc.2 slash/@ input performance.
 
 Patch id: client-input-debounce-cache-v1
 Targets (inside the installed @deepseek-ai/dsh package tree):
@@ -36,6 +36,7 @@ from pathlib import Path
 PATCH_ID = "client-input-debounce-cache-v1"
 PATCH_SCHEMA = 1
 DSH_VERSION = "0.4.0-rc.1"
+SUPPORTED_DSH_VERSIONS = ("0.4.0-rc.1", "0.4.0-rc.2")
 
 OLD_FETCH = 'fetchCandidates(hit,roster){this.stopFetch();const generation=this.menu.getSnapshot().generation;const projection=this.project();this.fetches=new Map(roster.map(source=>[source,new AbortController]));for(const[source,controller]of this.fetches){const{signal}=controller;const fetch=async()=>{let delay;let items;try{items=await source.candidates(projection,{query:hit.query,quoted:hit.quoted,position:hit.position,drilled:this.drilled,signal,refreshAfter:ms=>{delay=ms}})}catch(error){if(signal.aborted)return;console.error(`[ui-input-trigger] source "${source.name}" candidates failed:`,error);this.reduce({type:`source-failed`,generation,source:source.name});return}if(signal.aborted)return;this.reduce({type:`source-settled`,generation,source:source.name,items});if(delay===void 0||this.fetches.get(source)!==controller)return;if(!this.menu.getSnapshot().groups.some(group=>group.source===source.name))return;const timer=setTimeout(()=>{signal.removeEventListener(`abort`,cancel);fetch()},delay);const cancel=()=>{clearTimeout(timer)};signal.addEventListener(`abort`,cancel,{once:true})};fetch()}}'
 
@@ -52,7 +53,6 @@ TARGETS = [
         "id": "input-trigger",
         "package": "@deepseek-ai/dsh-client-input-trigger",
         "file": "lib/client.js",
-        "package_version": DSH_VERSION,
         "upstream_sha256": "1619811efebaa562e2928136fa917ac2b342f3d1e3c712359b28124619c4774f",
         "marker": "/* dsh-client-patch:client-input-debounce-cache-v1:input-trigger */",
         "edits": [("controller-fetch-debounce-cache", OLD_FETCH, NEW_FETCH)],
@@ -62,7 +62,6 @@ TARGETS = [
         "id": "ui-reference",
         "package": "@deepseek-ai/dsh-client-ui-reference",
         "file": "lib/client.js",
-        "package_version": DSH_VERSION,
         "upstream_sha256": "2555309cc7cbdca84b760694edbbe06033799f023d1a6347510e73971d539690",
         "marker": "/* dsh-client-patch:client-input-debounce-cache-v1:ui-reference */",
         "edits": [
@@ -97,8 +96,11 @@ def preflight_root(root: Path) -> list[str]:
         return [f"unreadable dsh package.json: {exc}"]
     if manifest.get("name") != "@deepseek-ai/dsh":
         errors.append(f"unexpected root package name: {manifest.get('name')!r}")
-    if manifest.get("version") != DSH_VERSION:
-        errors.append(f"unexpected dsh version {manifest.get('version')!r}; patch expects {DSH_VERSION}")
+    installed_version = manifest.get("version")
+    if installed_version not in SUPPORTED_DSH_VERSIONS:
+        errors.append(
+            f"unexpected dsh version {installed_version!r}; patch supports {' or '.join(SUPPORTED_DSH_VERSIONS)}"
+        )
     for target in TARGETS:
         pkg_path = root / "node_modules" / target["package"] / "package.json"
         if not pkg_path.is_file():
@@ -107,11 +109,18 @@ def preflight_root(root: Path) -> list[str]:
         m = read_json(pkg_path)
         if m.get("name") != target["package"]:
             errors.append(f"{pkg_path}: unexpected name {m.get('name')!r}")
-        if m.get("version") != target["package_version"]:
-            errors.append(f"{target['package']}: version {m.get('version')!r} != {target['package_version']}")
+        if m.get("version") != installed_version:
+            errors.append(f"{target['package']}: version {m.get('version')!r} != installed dsh version {installed_version!r}")
         if not locate_target(root, target).is_file():
             errors.append(f"missing client bundle: {locate_target(root, target)}")
     return errors
+
+
+def installed_dsh_version(root: Path):
+    try:
+        return read_json(root / "package.json").get("version")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def apply_edits(original: str, target: dict, patched: bool = False) -> tuple[str, list[str]]:
@@ -196,7 +205,13 @@ def main(argv=None) -> int:
     state_path = backup_dir / (PATCH_ID + ".state.json")
 
     errors = preflight_root(root)
-    report = {"patch_id": PATCH_ID, "root": str(root), "dsh_version": DSH_VERSION, "targets": []}
+    report = {
+        "patch_id": PATCH_ID,
+        "root": str(root),
+        "dsh_version": installed_dsh_version(root),
+        "supported_dsh_versions": list(SUPPORTED_DSH_VERSIONS),
+        "targets": [],
+    }
     if errors:
         report["ok"] = False
         report["errors"] = errors

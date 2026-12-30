@@ -29,7 +29,12 @@ check('patch-script-check-exit', py.status === 0, 'status=' + py.status + ' stde
 let report = null
 try { report = JSON.parse(py.stdout) } catch (e) { check('patch-script-json', false, String(e) + ' stdout=' + py.stdout.slice(0, 200)) }
 if (report) {
-  check('dsh-version-0.4.0-rc.1', report.dsh_version === '0.4.0-rc.1', report.dsh_version)
+  const supported = ['0.4.0-rc.1', '0.4.0-rc.2']
+  check(
+    'dsh-version-supported',
+    supported.includes(report.dsh_version) && Array.isArray(report.supported_dsh_versions) && supported.every(v => report.supported_dsh_versions.includes(v)),
+    report.dsh_version
+  )
   for (const t of report.targets) {
     const expectedStatus = args.expect
     check('status:' + t.package, t.status === expectedStatus, 'status=' + t.status + ' sha=' + t.sha256)
