@@ -1,0 +1,427 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -2,6 +2,7 @@
+ import { HarnessError } from "@deepseek-ai/dsh-error";
+ import FileReferenceService, { FILE_REFERENCE_PROMPT } from "@deepseek-ai/dsh-file-reference";
+ import * as fs from "node:fs/promises";
++import * as os from "node:os";
+ import * as path from "node:path";
+ import { z as z$1 } from "zod";
+ import "@deepseek-ai/dsh-file-reference/grammar";
+@@ -37,15 +38,23 @@
+ 	host.signal.throwIfAborted();
+ 	const root = host.path.resolve(request.root);
+ 	const excluded = new Set(request.excludedDirectories);
+-	const maxEntries = request.kind === "tree" ? request.maxEntries : Number.POSITIVE_INFINITY;
++	const isTree = request.kind === "tree";
++	const isShallow = request.kind === "shallow";
++	const maxEntries = isTree ? request.maxEntries : isShallow ? Math.min(request.maxEntries ?? 2000, 2000) : Number.POSITIVE_INFINITY;
++	const defaultBudgetMs = isTree ? 300 : isShallow ? 100 : Number.POSITIVE_INFINITY;
++	const budgetMs = isShallow ? Math.min(Number.isFinite(request.timeBudgetMs) ? request.timeBudgetMs : 100, 100) : Number.isFinite(request.timeBudgetMs) ? request.timeBudgetMs : defaultBudgetMs;
++	const timed = isTree || isShallow;
++	const deadline = timed ? Date.now() + budgetMs : Number.POSITIVE_INFINITY;
++	const outOfTime = () => timed && Date.now() >= deadline;
+ 	let messageBytes = Number.POSITIVE_INFINITY;
+ 	if (host.limits !== void 0) messageBytes = host.limits.maxMessageBytes - 4096;
+ 	const entries = [];
+ 	if (maxEntries <= 0) return entries;
+ 	const directories = [];
+-	if (request.kind === "tree") directories.push({
++	if (isTree || isShallow) directories.push({
+ 		absolute: root,
+-		display: ""
++		display: "",
++		depth: 0
+ 	});
+ 	else {
+ 		const absolute = host.path.resolve(root, request.directory);
+@@ -68,22 +77,28 @@
+ 		}
+ 		directories.push({
+ 			absolute,
+-			display: request.directory
++			display: request.directory,
++			depth: 0
+ 		});
+ 	}
+-	for (const directory of directories) {
++	for (let index = 0; index < directories.length; index += 1) {
++		const directory = directories[index];
+ 		host.signal.throwIfAborted();
++		if (outOfTime()) break;
+ 		let listed;
+ 		try {
+ 			listed = await host.fs.readdir(directory.absolute, { withFileTypes: true });
+ 		} catch (error) {
+ 			host.signal.throwIfAborted();
+-			if (request.kind === "tree" && directory.absolute === root) throw error;
++			const ignored = error !== null && typeof error === "object" && ["EACCES", "EPERM", "ENOENT", "ENOTDIR"].includes(error.code);
++			if (isTree && directory.absolute === root && !ignored) throw error;
+ 			continue;
+ 		}
+ 		host.signal.throwIfAborted();
+ 		listed.sort((left, right) => Number(left.name > right.name) - Number(left.name < right.name));
+ 		for (const entry of listed) {
++			if (outOfTime()) return entries;
++			if (entry.isSymbolicLink()) continue;
+ 			const isDirectory = entry.isDirectory();
+ 			if (isDirectory && excluded.has(entry.name)) continue;
+ 			if (!isDirectory && !entry.isFile()) continue;
+@@ -96,9 +111,15 @@
+ 				kind: isDirectory ? "directory" : "file"
+ 			});
+ 			if (entries.length >= maxEntries) return entries;
+-			if (request.kind === "tree" && isDirectory) directories.push({
++			if (isTree && isDirectory) directories.push({
+ 				absolute: host.path.join(directory.absolute, entry.name),
+-				display: `${path}/`
++				display: `${path}/`,
++				depth: directory.depth + 1
++			});
++			else if (isShallow && isDirectory && directory.depth === 0 && !entry.name.startsWith(".")) directories.push({
++				absolute: host.path.join(directory.absolute, entry.name),
++				display: `${path}/`,
++				depth: 1
+ 			});
+ 		}
+ 	}
+@@ -114,7 +135,28 @@
+ * @module @deepseek-ai/dsh-file-reference-local/src/search
+ */
+ /** Default maximum entries retained in one workspace search index. */
+-const DEFAULT_FILE_SEARCH_MAX_ENTRIES = 5e4;
++const DEFAULT_FILE_SEARCH_MAX_ENTRIES = 8e3;
++/** Default wall-clock budget for one project tree scan. */
++const DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS = 3e2;
++/** Default lifetime of a settled index snapshot before a lazy background refresh. */
++const DEFAULT_FILE_SEARCH_INDEX_TTL_MS = 3e4;
++/** Entry cap and wall-clock budget for the home-directory shallow index. */
++const HOME_FILE_SEARCH_MAX_ENTRIES = 2e3;
++const HOME_FILE_SEARCH_SCAN_BUDGET_MS = 1e2;
++/** Dedicated diagnostic log switch; normal runs emit nothing. */
++const FILE_REFERENCE_DIAGNOSTIC_ENV = "DSH_FILE_REFERENCE_DIAGNOSTIC";
++function diagnosticEnabled() {
++	return process.env[FILE_REFERENCE_DIAGNOSTIC_ENV] === "1";
++}
++function logDiagnostic(event, details) {
++	if (!diagnosticEnabled()) return;
++	try {
++		process.stderr.write(`[file-reference-local:diag] ${JSON.stringify({
++			event,
++			...details
++		})}\n`);
++	} catch {}
++}
+ /**
+ * Directory basenames omitted from traversal unless the deployment overrides
+ * them: version-control and dependency stores plus build-output names that no
+@@ -155,12 +197,21 @@
+ 	path,
+ 	signal
+ });
++/** True when the workspace root is the current user's home directory. */
++function isHomeWorkspace(root) {
++	try {
++		return path.resolve(root) === path.resolve(os.homedir());
++	} catch {
++		return false;
++	}
++}
+ /**
+ * Cancellable, reusable fuzzy index rooted at one agent working directory,
+ * on the machine its reader reaches. Directory-scoped queries list live
+-* state; bare fuzzy queries share one bounded traversal. Only the first
+-* query of a workspace waits for that traversal — an invalidated index keeps
+-* answering while its replacement builds behind the caret.
++* state; bare fuzzy queries share one bounded traversal. A settled snapshot is
++* reused for the TTL and refreshed lazily in the background; concurrent
++* callers wait on the same traversal. Home-directory workspaces are shallow
++* (top level plus one non-hidden level) and never run a full-tree walk.
+ */
+ var WorkspaceFileSearch = class {
+ 	root;
+@@ -169,19 +220,29 @@
+ 	settled;
+ 	/** The traversal in flight. */
+ 	generation;
+-	/** Monotonic invalidation counter; a settled index below it is stale. */
+-	invalidations = 0;
++	/** Earliest time a failed or stale refresh may be attempted again. */
++	retryAt = 0;
+ 	/** Aborted by {@link dispose}; cancels the traversal and every directory listing in flight. */
+ 	lifetime = new AbortController();
++	isHome;
++	options;
+ 	/**
+ 	* @param root - absolute workspace root on the machine `read` reaches.
+ 	* @param config - result and entry limits, and excluded directory basenames.
+ 	* @param read - reads the tree: {@link readLocalWorkspace}, or a run on an execution host.
++	* @param options - TTL, scan budgets and home shallow cap (defaults are production values).
+ 	*/
+-	constructor(root, config, read) {
++	constructor(root, config, read, options = {}) {
+ 		this.root = root;
+ 		this.config = config;
+ 		this.read = read;
++		this.options = {
++			ttlMs: options.ttlMs ?? DEFAULT_FILE_SEARCH_INDEX_TTL_MS,
++			scanBudgetMs: options.scanBudgetMs ?? DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS,
++			homeScanBudgetMs: options.homeScanBudgetMs ?? HOME_FILE_SEARCH_SCAN_BUDGET_MS,
++			homeMaxEntries: options.homeMaxEntries ?? HOME_FILE_SEARCH_MAX_ENTRIES
++		};
++		this.isHome = isHomeWorkspace(root);
+ 		if (!Number.isSafeInteger(config.maxResults) || config.maxResults <= 0) throw new Error("file search maxResults must be a positive safe integer");
+ 		if (!Number.isSafeInteger(config.maxEntries) || config.maxEntries <= 0) throw new Error("file search maxEntries must be a positive safe integer");
+ 		if (config.excludedDirectories.some((name) => name.length === 0 || name.includes("/") || name.includes("\\"))) throw new Error("file search excludedDirectories entries must be non-empty directory basenames");
+@@ -205,14 +266,11 @@
+ 		return rankCandidates((await this.indexFor(signal)).filter((candidate) => visibleForGlobalQuery(candidate.path, query)), query, this.config.maxResults);
+ 	}
+ 	/**
+-	* Mark the index stale so a later bare query observes a fresh tree.
+-	*
+-	* The stale entries are kept and keep answering: a rebuild costs one
+-	* traversal of the whole workspace, and putting that in front of the caret
+-	* is what a caller invalidating on every tool result would otherwise pay.
++	* Historical tool/result invalidation hook. Freshness is now TTL-driven, so
++	* an invalidation never discards the snapshot or starts a scan.
+ 	*/
+ 	invalidate() {
+-		this.invalidations += 1;
++		logDiagnostic("invalidate_ignored", { root: this.root });
+ 	}
+ 	/**
+ 	* Abort the traversal and the directory listings in flight, and make later queries return no candidates. The
+@@ -225,40 +283,73 @@
+ 	}
+ 	/**
+ 	* The entries a bare fuzzy query ranks. Only the first query of a workspace
+-	* waits for a traversal; afterwards a stale index answers immediately and
+-	* its replacement builds in the background.
++	* waits for a traversal; afterwards a snapshot answers immediately for up to
++	* the TTL and a stale snapshot refreshes lazily in the background.
+ 	* @param signal - cancels this caller's wait without killing a shared traversal.
+-	* @returns indexed paths, at most one invalidation behind the tree.
++	* @returns indexed paths, at most one refresh behind the tree.
+ 	*/
+ 	async indexFor(signal) {
+-		const settled = this.settled;
+-		if (settled === void 0) return waitForPromise(this.ensureIndex(), signal);
+-		if (settled.startedAt < this.invalidations) this.ensureIndex().catch(() => {});
+-		return settled.entries;
++		const now = Date.now();
++		if (this.settled !== void 0) {
++			const stale = now - this.settled.refreshedAt >= this.options.ttlMs;
++			if (stale && this.generation === void 0 && now >= this.retryAt) {
++				logDiagnostic("refresh_start", {
++					root: this.root,
++					mode: this.isHome ? "home_shallow" : "tree",
++					staleMs: now - this.settled.refreshedAt
++				});
++				this.ensureIndex().catch((error) => {
++					logDiagnostic("refresh_error", {
++						root: this.root,
++						error: error instanceof Error ? error.message : String(error)
++					});
++				});
++			}
++			return this.settled.entries;
++		}
++		return waitForPromise(this.ensureIndex(), signal);
+ 	}
+ 	ensureIndex() {
+ 		if (this.generation !== void 0) return this.generation;
+-		const startedAt = this.invalidations;
+-		const generation = this.read({
++		const startedAt = Date.now();
++		const isHome = this.isHome;
++		const request = isHome ? {
++			kind: "shallow",
++			root: this.root,
++			maxEntries: Math.min(this.options.homeMaxEntries, HOME_FILE_SEARCH_MAX_ENTRIES),
++			excludedDirectories: this.config.excludedDirectories,
++			timeBudgetMs: Math.min(this.options.homeScanBudgetMs, HOME_FILE_SEARCH_SCAN_BUDGET_MS)
++		} : {
+ 			kind: "tree",
+ 			root: this.root,
+ 			maxEntries: this.config.maxEntries,
+-			excludedDirectories: this.config.excludedDirectories
+-		}, this.lifetime.signal).then((entries) => {
++			excludedDirectories: this.config.excludedDirectories,
++			timeBudgetMs: this.options.scanBudgetMs
++		};
++		const generation = this.read(request, this.lifetime.signal).then((entries) => {
+ 			/* v8 ignore next -- disposal aborts this traversal, so it reaches the
+ 			* rejection handler instead; the guard only covers a scan that finished
+ 			* its last directory in the instant before the abort landed, and must
+ 			* not hand a disposed index its entries back. */
+ 			if (this.lifetime.signal.aborted) return entries;
+ 			this.generation = void 0;
++			this.retryAt = 0;
+ 			this.settled = {
+ 				entries,
+-				startedAt
++				refreshedAt: Date.now()
+ 			};
++			logDiagnostic(isHome ? "home_shallow_ready" : "index_ready", {
++				root: this.root,
++				entries: entries.length,
++				elapsedMs: Date.now() - startedAt,
++				maxEntries: request.maxEntries,
++				timeBudgetMs: request.timeBudgetMs
++			});
+ 			return entries;
+ 		}, (error) => {
+ 			/* v8 ignore next -- dispose clears `generation` synchronously; this only protects an unexpected scan failure */
+ 			if (this.generation === generation) this.generation = void 0;
++			this.retryAt = Date.now() + this.options.ttlMs;
+ 			throw error;
+ 		});
+ 		this.generation = generation;
+@@ -363,8 +454,10 @@
+ 		excludedDirectories: z.array(z.string()).default([...DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES])
+ 	});
+ 	config;
+-	/** Each agent's index, with the execution host and directory it is rooted at; `host` is undefined for the Harness host. */
++	/** Each agent's index handle, with the pool key of its execution host and directory; `host` is undefined for the Harness host. */
+ 	searches = /* @__PURE__ */ new Map();
++	/** Snapshots shared by every agent rooted at the same host and directory. */
++	searchPool = /* @__PURE__ */ new Map();
+ 	execHostRead;
+ 	/** Reads in flight on either machine; the plugin's disposal waits for them. */
+ 	reads = /* @__PURE__ */ new Set();
+@@ -376,7 +469,7 @@
+ 		super(ctx);
+ 		this.config = {
+ 			maxResults: config.maxResults ?? 20,
+-			maxEntries: config.maxEntries ?? 5e4,
++			maxEntries: config.maxEntries ?? DEFAULT_FILE_SEARCH_MAX_ENTRIES,
+ 			excludedDirectories: config.excludedDirectories ?? DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES
+ 		};
+ 		validateConfig(this.config);
+@@ -420,18 +513,13 @@
+ 			await installPrompt(agent);
+ 		});
+ 		ctx.on("agent/disposed", ({ agent }) => {
+-			this.searches.get(agent)?.search.dispose();
+-			this.searches.delete(agent);
++			this.releaseSearch(agent);
+ 			disposePrompt(agent);
+ 		});
+-		ctx.on("session/event", (session, event) => {
+-			if (event.type !== "tool/result") return;
+-			const agent = ctx.agents.get(session.id);
+-			if (agent !== void 0) this.searches.get(agent)?.search.invalidate();
+-		});
+ 		ctx.effect(() => async () => {
+ 			this.unloaded = true;
+-			for (const { search } of this.searches.values()) search.dispose();
++			for (const { search } of this.searchPool.values()) search.dispose();
++			this.searchPool.clear();
+ 			this.searches.clear();
+ 			const promptFibers = [...this.promptFibers.values()];
+ 			this.promptFibers.clear();
+@@ -470,35 +558,64 @@
+ 		}
+ 		signal.throwIfAborted();
+ 		const cwd = host === void 0 ? this.ctx.workingDirectory.get(agent.session) : host.cwd;
++		const key = `${host === void 0 ? "local" : `host:${host.id}`}\u0000${cwd}`;
+ 		let cached = this.searches.get(agent);
+-		if (cached?.cwd !== cwd || cached.host !== host?.id) {
+-			cached?.search.dispose();
+-			let read = readLocalWorkspace;
+-			if (host !== void 0) {
+-				const hostId = host.id;
+-				read = async (request, readSignal) => {
+-					const defined = this.execHostRead;
+-					if (defined === void 0) throw new HarnessError(`file references of execution host ${JSON.stringify(hostId)} are unavailable: no execution host registry is loaded`, "FILE_REFERENCE_HOST_UNAVAILABLE");
+-					try {
+-						return await defined.run(defined.execHosts.handle(hostId), request, {
+-							signal: readSignal,
+-							awaitStop: true
+-						});
+-					} catch (error) {
+-						readSignal.throwIfAborted();
+-						throw error;
+-					}
++		if (cached?.key !== key) {
++			if (cached !== void 0) this.releaseSearch(agent);
++			let pooled = this.searchPool.get(key);
++			if (pooled === void 0) {
++				let read = readLocalWorkspace;
++				if (host !== void 0) {
++					const hostId = host.id;
++					read = async (request, readSignal) => {
++						const defined = this.execHostRead;
++						if (defined === void 0) throw new HarnessError(`file references of execution host ${JSON.stringify(hostId)} are unavailable: no execution host registry is loaded`, "FILE_REFERENCE_HOST_UNAVAILABLE");
++						try {
++							return await defined.run(defined.execHosts.handle(hostId), request, {
++								signal: readSignal,
++								awaitStop: true
++							});
++						} catch (error) {
++							readSignal.throwIfAborted();
++							throw error;
++						}
++					};
++				}
++				pooled = {
++					search: new WorkspaceFileSearch(cwd, this.config, this.tracked(read)),
++					refs: 0
+ 				};
++				this.searchPool.set(key, pooled);
+ 			}
++			pooled.refs += 1;
+ 			cached = {
+-				host: host?.id,
+-				cwd,
+-				search: new WorkspaceFileSearch(cwd, this.config, this.tracked(read))
++				key,
++				search: pooled.search
+ 			};
+ 			this.searches.set(agent, cached);
++			logDiagnostic("search_acquired", {
++				root: cwd,
++				host: host?.id,
++				refs: pooled.refs,
++				mode: cached.search.isHome ? "home_shallow" : "tree"
++			});
+ 		}
+ 		return cached.search.list(query, signal);
+ 	}
++	/** Detach one agent from its pooled snapshot; dispose it only when no agent references it. */
++	releaseSearch(agent) {
++		const cached = this.searches.get(agent);
++		if (cached === void 0) return;
++		this.searches.delete(agent);
++		const pooled = this.searchPool.get(cached.key);
++		if (pooled === void 0) return;
++		pooled.refs -= 1;
++		if (pooled.refs <= 0) {
++			this.searchPool.delete(cached.key);
++			pooled.search.dispose();
++			logDiagnostic("search_disposed", { root: pooled.search.root });
++		}
++	}
+ 	/** Record each read of a reader in {@link reads} until it settles. */
+ 	tracked(read) {
+ 		return (request, signal) => {
+@@ -518,4 +635,18 @@
+ 	if (config.excludedDirectories.some((name) => name.length === 0 || name.includes("/") || name.includes("\\"))) throw new Error("file-reference-local: excludedDirectories entries must be non-empty directory basenames");
+ }
+ //#endregion
+-export { LocalFileReferenceService, LocalFileReferenceService as default };
++export {
++	LocalFileReferenceService,
++	LocalFileReferenceService as default,
++	WorkspaceFileSearch,
++	listWorkspaceEntries,
++	visibleForGlobalQuery,
++	rankCandidates,
++	isHomeWorkspace,
++	FILE_REFERENCE_DIAGNOSTIC_ENV,
++	DEFAULT_FILE_SEARCH_MAX_ENTRIES,
++	DEFAULT_FILE_SEARCH_SCAN_BUDGET_MS,
++	DEFAULT_FILE_SEARCH_INDEX_TTL_MS,
++	HOME_FILE_SEARCH_MAX_ENTRIES,
++	HOME_FILE_SEARCH_SCAN_BUDGET_MS
++};

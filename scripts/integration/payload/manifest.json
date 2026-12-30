@@ -1,0 +1,13 @@
+{
+  "patchId": "dsh-slash-at-perf",
+  "dshVersion": "0.4.0-rc.1",
+  "builtAt": "2026-12-30T05:29:47.984Z",
+  "files": {
+    "host/apply_host_patch.mjs": "c6c0714bb3604383b5ccf56ce6750e64d4e515509a5d129df1642e7191cf8172",
+    "host/pristine-lib-index.js": "11e2560e632a3d12afd31887df634e38dc0f28c87787acdad01c3e95aedc2dc0",
+    "host/patched-lib-index.js": "02198e6f16f4f6d82a0c68a0ab759d0b7e7cc27ab3d34aa960ce8e3f6f3fa5d5",
+    "host/config-file-reference-local.patch.yml": "964f354bd5f5a64e637e75272461ea1e6dea6d74ef8f4e981dacb0484614e5aa",
+    "host/host-lib-index.diff": "72fe3186354e35d1b85faf410b84419a3d24ed00e71d62f13df41192869f7362",
+    "client/client_input_patch.py": "dfdac26742b4f1a2593b2f52cf72b0b30379441a872bd85feb4b8a7a53ed6084"
+  }
+}

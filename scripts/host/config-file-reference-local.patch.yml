@@ -1,0 +1,40 @@
+# Host-side config fragment for the DSH slash/@ input performance patch.
+# Target profile patch layer: ~/.dsh/profiles/web/cordis.patch.yml
+# Managed block markers are appended by scripts/host/apply_host_patch.mjs --profile-patch <file>.
+- id: file-reference-local
+  name: '@deepseek-ai/dsh-file-reference-local'
+  config:
+    maxResults: 20
+    maxEntries: 8000
+    excludedDirectories:
+      # Built-in defaults retained verbatim (setting this array overrides defaults).
+      - .git
+      - node_modules
+      - dist
+      - build
+      - out
+      - coverage
+      - target
+      - .next
+      - .nuxt
+      - .turbo
+      - .venv
+      - __pycache__
+      - .pytest_cache
+      - .mypy_cache
+      - .gradle
+      # Added after home-directory measurements (see docs/benchmarks.md):
+      # .cache, .conda, .npm, .vscode-server, .npm-global, .rustup, .local,
+      # .apptainer, .apptainer_tmp were among the largest measured directories.
+      # .dsh is intentionally NOT excluded: DSH config/skills live there and
+      # explicit @.dsh/ navigation must stay usable; home shallow mode never descends
+      # hidden top-level directories, so leaving it out costs no scan time.
+      - .cache
+      - .conda
+      - .npm
+      - .vscode-server
+      - .npm-global
+      - .rustup
+      - .local
+      - .apptainer
+      - .apptainer_tmp

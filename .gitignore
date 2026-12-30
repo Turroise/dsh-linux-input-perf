@@ -1,0 +1,8 @@
+node_modules/
+backups/
+evidence/
+.checks/
+.work/
+*.log
+__pycache__/
+*.pyc
