@@ -22,7 +22,7 @@ never uses a shell, and diagnostics are emitted only when
 
 ## Guard rails
 
-- Version pins (package 0.0.2): DSH root and target packages must be `0.4.0-rc.1` or `0.4.0-rc.2`.
+- Version pins (package 0.0.3): DSH root and target packages must be `0.4.0-rc.1` or `0.4.0-rc.2` for the core host/client patch; the optional plugin/layout patch requires DSH `0.4.0-rc.2`.
 - Hash pins: upstream file SHA-256 values are verified before any write; payload
   files are pinned in `manifest.json`; the integration controller re-verifies the
   manifest. Any mismatch exits non-zero with zero writes.

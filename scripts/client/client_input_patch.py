@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Versioned client-bundle patch (package 0.0.2) for DSH 0.4.0-rc.1 / 0.4.0-rc.2 slash/@ input performance.
+"""Versioned client-bundle patch (package 0.0.3) for DSH 0.4.0-rc.1 / 0.4.0-rc.2 slash/@ input performance.
 
 Patch id: client-input-debounce-cache-v1
 Targets (inside the installed @deepseek-ai/dsh package tree):

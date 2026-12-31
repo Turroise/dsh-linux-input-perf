@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Applies to patch package 0.0.2 (DSH `0.4.0-rc.1` / `0.4.0-rc.2`).
+Applies to patch package 0.0.3 (DSH `0.4.0-rc.1` / `0.4.0-rc.2` for the core host/client patch; `0.4.0-rc.2` only for the optional plugin/layout patch).
 
 ## The installer refuses to run
 

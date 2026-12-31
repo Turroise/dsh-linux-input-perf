@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Replayable apply/revert tool for the host-side file-reference-local patch and
-// the matching cordis.patch.yml config fragment (package 0.0.2; DSH 0.4.0-rc.1 / 0.4.0-rc.2).
+// the matching cordis.patch.yml config fragment (package 0.0.3; DSH 0.4.0-rc.1 / 0.4.0-rc.2).
 //
 // Usage:
 //   node scripts/host/apply_host_patch.mjs check  --lib <.../lib/index.js> [--profile-patch <cordis.patch.yml>]

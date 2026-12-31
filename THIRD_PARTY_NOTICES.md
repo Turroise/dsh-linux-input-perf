@@ -5,6 +5,13 @@ It contains small reference copies of the upstream `dsh-file-reference-local/lib
 module (pristine and patched) for diffing and verification, and applies runtime edits to
 installed upstream client bundles.
 
+The optional client plugin/layout performance patch (`scripts/plugins/manifest.json`,
+v0.0.3) contains only minimal source anchors (`old`/`new` substrings) and SHA-256
+pins for `dsh-status-rotator`, `dsh-better-sidebar`, and
+`@deepseek-ai/dsh-client-ui-layout`. It does not contain or redistribute
+third-party plugin packages; users apply the replacements to their own installed
+copies.
+
 ## DeepSeek Harness (DSH)
 
 - Package: `@deepseek-ai/dsh` (target versions for this patch: `0.4.0-rc.1` and `0.4.0-rc.2`)

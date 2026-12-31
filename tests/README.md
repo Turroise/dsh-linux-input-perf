@@ -1,6 +1,6 @@
 # Tests and verification
 
-Matrix for patch package 0.0.2 (DSH `0.4.0-rc.1` / `0.4.0-rc.2`).
+Matrix for patch package 0.0.3 (DSH `0.4.0-rc.1` / `0.4.0-rc.2` for the core host/client patch; `0.4.0-rc.2` only for the optional plugin/layout patch).
 
 All tests run against temporary copies or explicitly supplied targets. None of the
 scripts in this repository starts, stops, or restarts `dsh web`, and the tests never
@@ -99,6 +99,39 @@ rollback:
 node scripts/integration/test_fake_root.mjs --source-root <read-only pristine DSH root>
 ```
 
+## Optional plugin/DOM performance patch test (temporary fixtures)
+
+`scripts/plugins/test_plugin_perf_patch.mjs` builds a temporary fake DSH root
+and profile with synthetic target files derived from the shipped manifest
+replacements. It covers pristine check, verify failure, apply, idempotent
+apply, backup creation/content, byte-exact rollback, idempotent rollback,
+mixed-state/unknown-hash/wrong-DSH-version/tampered-backup refusals with zero
+writes, and `--json` output. Targets DSH `0.4.0-rc.2` only.
+
+```bash
+node scripts/plugins/test_plugin_perf_patch.mjs
+```
+
+To also verify the shipped manifest against real pristine backup files
+(read-only), pass a backup directory or set `PLUGIN_PERF_BACKUP_DIR`; otherwise
+that part prints a skip note:
+
+```bash
+node scripts/plugins/test_plugin_perf_patch.mjs --source-dir <backup directory>
+```
+
+## Plugin patch controller (temporary fixtures)
+
+Point `--root` and `--profile` at temporary copies and pass a fresh
+`--backup-dir` (the same sequence is exercised by the self-contained test):
+
+```bash
+node scripts/plugins/apply_plugin_perf_patch.mjs check  --root <temp-dsh-root> --profile <temp-profile>
+node scripts/plugins/apply_plugin_perf_patch.mjs apply  --root <temp-dsh-root> --profile <temp-profile> --backup-dir <temp-backup>
+node scripts/plugins/apply_plugin_perf_patch.mjs verify --root <temp-dsh-root> --profile <temp-profile>
+node scripts/plugins/apply_plugin_perf_patch.mjs rollback --root <temp-dsh-root> --profile <temp-profile> --backup-dir <temp-backup>
+```
+
 ## Syntax checks
 
 ```bash
@@ -113,8 +146,11 @@ node --check scripts/integration/apply.mjs
 node --check scripts/integration/build_payload.mjs
 node --check scripts/integration/deploy.mjs
 node --check scripts/integration/test_fake_root.mjs
+node --check scripts/plugins/apply_plugin_perf_patch.mjs
+node --check scripts/plugins/test_plugin_perf_patch.mjs
 python3 -m py_compile scripts/client/client_input_patch.py
 bash -n scripts/apply.sh scripts/verify.sh scripts/rollback.sh scripts/host/run_checks.sh
+bash -n scripts/plugins/apply.sh scripts/plugins/verify.sh scripts/plugins/rollback.sh
 ```
 
 ## Optional benchmarks

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Unified apply / verify / rollback controller for the DSH slash/@ input performance patch
-// Package 0.0.2; pinned to DSH 0.4.0-rc.1 / 0.4.0-rc.2. Refuses to touch any target when the installed
+// Package 0.0.3; pinned to DSH 0.4.0-rc.1 / 0.4.0-rc.2. Refuses to touch any target when the installed
 // version or a payload hash differs; delegates file edits to the host and
 // client patchers stored in ./payload (each of which has its own SHA preflight).
 //
@@ -18,7 +18,7 @@ const CLIENT_TOOL = path.join(PAYLOAD, "client", "client_input_patch.py");
 const HOST_LIB_REL = "node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js";
 const SUPPORTED_DSH_VERSIONS = ["0.4.0-rc.1", "0.4.0-rc.2"];
 const DSH_VERSION = SUPPORTED_DSH_VERSIONS[0];
-const PACKAGE_VERSION = "0.0.2";
+const PACKAGE_VERSION = "0.0.3";
 const HOME_DIR = process.env.HOME ?? "/root";
 const DEFAULT_ROOT = path.join(HOME_DIR, ".npm-global", "lib", "node_modules", "@deepseek-ai", "dsh");
 const DEFAULT_PROFILE = path.join(HOME_DIR, ".dsh", "profiles", "web", "cordis.patch.yml");

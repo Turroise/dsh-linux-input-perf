@@ -3,6 +3,59 @@
 All notable changes to this project are documented here. This project aims to
 follow [Semantic Versioning](https://semver.org/).
 
+## 0.0.3 — 2026-12-31
+
+Adds an optional client-side DOM performance patch for DeepSeek Harness
+`0.4.0-rc.2` web profiles. The core host/client patch keeps the same code and
+continues to support `0.4.0-rc.1` and `0.4.0-rc.2`.
+
+### Added
+
+- `scripts/plugins/`: optional client plugin/layout performance patch for
+  `dsh-status-rotator`, `dsh-better-sidebar`, and `dsh-client-ui-layout` under
+  DSH `0.4.0-rc.2`. Includes `manifest.json` (3 targets with minimal exact
+  `old`/`new` anchors and pristine/patched SHA-256 pins),
+  `apply_plugin_perf_patch.mjs` (`check` / `apply` / `verify` / `rollback`,
+  DSH-version and SHA guards, backups with `backup-manifest.json`, atomic
+  writes, failure restore), executable `apply.sh` / `verify.sh` /
+  `rollback.sh` wrappers, and `README.md`.
+- Self-contained `scripts/plugins/test_plugin_perf_patch.mjs` covering
+  temporary fake root/profile fixtures, pristine check, verify failure, apply,
+  idempotent apply, backups, byte-exact rollback, idempotent rollback,
+  mixed-state/unknown-hash/wrong-version/tampered-backup refusals with zero
+  writes, plus optional real-backup manifest replay via `--source-dir`.
+- `docs/plugin-perf.md`: root causes, the three patches, measured before/after
+  numbers, limits, commands, and rollback.
+
+### Changed
+
+- `VERSION`, script comments/version fallbacks, and docs now record `0.0.3`;
+  `scripts/integration/build_payload.mjs` and
+  `scripts/integration/test_fake_root.mjs` expect `0.0.3`, and the six-file
+  integration payload manifest was rebuilt.
+- `README.md` adds Chinese and English v0.0.3 sections; `docs/README.md`,
+  `tests/README.md`, `scripts/integration/README.md`, and
+  `THIRD_PARTY_NOTICES.md` document the optional patch and its scope.
+- `scripts/host/SHA256SUMS` regenerated after the package-version comment
+  update in `scripts/host/apply_host_patch.mjs`.
+
+### Notes
+
+- The optional patch fixes three DOM hotspots: per-added-node
+  `getBoundingClientRect` in `dsh-status-rotator` (218 → 43–63 calls), the
+  500 ms `elementsFromPoint` hit-test in `dsh-better-sidebar` (0 calls while
+  typing/menu open), and style-mutation-driven `ThemePresenter.refreshThemeColor`
+  in the layout client (no longer a top hotspot). Measured warm/first open
+  ~0.2 s and repeated opens ~0.14–0.23 s vs initial ~0.7–1.0 s.
+- Refresh the browser page after apply or rollback; no server restart is needed.
+  A residual ~0.12–0.2 s comes from upstream React menu fitting/`querySelectorAll`
+  and `dsh-claude-style` style rewrites; quotes/backticks still trigger the slash
+  menu under upstream trigger semantics. Profile plugin updates overwrite the
+  profile patches; DSH upgrades overwrite the layout patch.
+- The manifest contains only minimal source anchors and does not redistribute
+  third-party plugin packages. The repository does not modify any live install
+  or profile.
+
 ## 0.0.2 — 2026-12-30
 
 Adds the optional Git-aware host index and extends support to DeepSeek Harness

@@ -1,0 +1,50 @@
+{
+  "patchId": "dsh-input-dom-perf",
+  "packageVersion": "0.0.3",
+  "dshVersion": "0.4.0-rc.2",
+  "targets": [
+    {
+      "id": "dsh-status-rotator",
+      "scope": "profile",
+      "relPath": "node_modules/dsh-status-rotator/lib/client.js",
+      "pristineSha": "9ebe19539627a2fa1e7c92db43547fb40032a65bc5698b25c9786e0a543825d7",
+      "patchedSha": "8c43f7f4d355963868d2873f518336590b5545c2f1d4b9e27f424f90fccb7f72",
+      "replacements": [
+        {
+          "old": "新增节点本身可能是目标,也可能嵌套着目标\n\t\t\t\t\t\t\t",
+          "new": "只有节点本身可能是状态公告时才直接做可见性测量；任意新增节点先做廉价\n\t\t\t\t\t\t\t// 选择器判断，避免菜单/列表批量渲染时触发 getBoundingClientRect 布局风暴。\n\t\t\t\t\t\t\tif (typeof node.matches === \"function\" && node.matches('[role=\"status\"][aria-live=\"polite\"]')) "
+        }
+      ]
+    },
+    {
+      "id": "dsh-better-sidebar",
+      "scope": "profile",
+      "relPath": "node_modules/dsh-better-sidebar/lib/client.js",
+      "pristineSha": "f67ac0e2c9132a4a3b3ccfb6e1287ba7e907f51c3ca0f922283d290c890de88f",
+      "patchedSha": "883ece69ce521f50245829734d987735336ef2549073b1a8e2012eaea41edfaa",
+      "replacements": [
+        {
+          "old": "setHeaderEntry(headerEntryPresent());\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tconst next = measure(rightOpen);",
+          "new": "setHeaderEntry(headerEntryPresent());\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\t// 输入/菜单交互期间跳过命中测试：空白会话备用入口的周期测量会与输入法、\n\t\t\t\t// 菜单渲染抢主线程；失焦或下一 tick 会自动恢复对齐。\n\t\t\t\tconst active = document.activeElement;\n\t\t\t\tif (document.querySelector(\"[data-trigger-menu]\") || active && typeof active.closest === \"function\" && active.closest(\"[data-composer-input]\")) return;\n\t\t\t\tconst next = measure(rightOpen);"
+        }
+      ]
+    },
+    {
+      "id": "dsh-client-ui-layout",
+      "scope": "root",
+      "relPath": "node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js",
+      "pristineSha": "03a7a568907c69d84220ce81790186abed1b621568b39fccb2715e6fd8c214ed",
+      "patchedSha": "1ac27ce5eb046b26064c271bfa37440bb0801734f985b5b1df95f391210e78df",
+      "replacements": [
+        {
+          "old": "refreshThemeColor()});this.styleObserver.observe(document.head,{childList:true,subtree:true,characterData:true})}",
+          "new": "scheduleThemeColorRefresh()});this.styleObserver.observe(document.head,{childList:true,subtree:true,characterData:true})}"
+        },
+        {
+          "old": "refreshThemeColor(){this.themeColorMeta.content=getComputedStyle(document.body).backgroundColor;if(!this.themeColorMeta.isConnected)document.head.append(this.themeColorMeta)}dispose(){",
+          "new": "refreshThemeColor(){this.themeColorMeta.content=getComputedStyle(document.body).backgroundColor;if(!this.themeColorMeta.isConnected)document.head.append(this.themeColorMeta)}scheduleThemeColorRefresh(){if(this.themeColorRefreshTimer!==void 0)return;this.themeColorRefreshTimer=setTimeout(()=>{this.themeColorRefreshTimer=void 0;this.refreshThemeColor()},200)}dispose(){if(this.themeColorRefreshTimer!==void 0){clearTimeout(this.themeColorRefreshTimer);this.themeColorRefreshTimer=void 0}"
+        }
+      ]
+    }
+  ]
+}

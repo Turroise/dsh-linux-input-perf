@@ -349,7 +349,7 @@ try {
     assert.ok(fs.existsSync(path.join(oldTarget, "apply.mjs")));
     assert.ok(fs.existsSync(path.join(oldTarget, "payload", "manifest.json")));
     const manifest = JSON.parse(fs.readFileSync(path.join(oldTarget, "payload", "manifest.json"), "utf8"));
-    assert.equal(manifest.packageVersion, "0.0.2");
+    assert.equal(manifest.packageVersion, "0.0.3");
     assert.deepEqual(manifest.supportedDshVersions, SUPPORTED_VERSIONS);
     const newScript = fs.readFileSync(postUpgrade, "utf8");
     assert.ok(newScript.includes("0.4.0-rc.2"));

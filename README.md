@@ -1,6 +1,6 @@
-# DSH Slash / @ 输入性能修复（0.0.2 · 支持 0.4.0-rc.1 / 0.4.0-rc.2）
+# DSH Slash / @ 输入性能修复（0.0.3 · 支持 0.4.0-rc.1 / 0.4.0-rc.2）
 
-> 社区补丁，非 DeepSeek 官方项目。目标版本：`@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`。
+> 社区补丁，非 DeepSeek 官方项目。核心 host/client 补丁目标版本：`@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`；可选的客户端插件/DOM 性能补丁仅支持 `0.4.0-rc.2` web profile。
 > 适用于 DSH 在 Linux 家目录（或大型 Linux 目录树）作为工作区时的文件索引与 slash/`@` 输入路径。
 
 ## 解决什么问题
@@ -39,7 +39,7 @@
 
 ## 支持的 DSH 版本
 
-当前发布（0.0.2）支持 `@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`。安装器与客户端补丁都会检查 DSH 根 `package.json`、目标包版本与上游文件哈希：三个目标文件的 SHA-256 在 `0.4.0-rc.1` 和 `0.4.0-rc.2` 中相同；其他未知或更高版本会被拒绝，需要重新移植并更新哈希清单。DSH 自动升级也可能覆盖已打补丁的安装文件，遇到升级请先运行 `node scripts/integration/apply.mjs check` 复查（只读）。
+当前发布（0.0.3）的核心 host/client 补丁支持 `@deepseek-ai/dsh@0.4.0-rc.1` 与 `@deepseek-ai/dsh@0.4.0-rc.2`；可选插件/DOM 性能补丁仅支持 `@deepseek-ai/dsh@0.4.0-rc.2`。安装器与客户端补丁都会检查 DSH 根 `package.json`、目标包版本与上游文件哈希：三个目标文件的 SHA-256 在 `0.4.0-rc.1` 和 `0.4.0-rc.2` 中相同；其他未知或更高版本会被拒绝，需要重新移植并更新哈希清单。DSH 自动升级也可能覆盖已打补丁的安装文件，遇到升级请先运行 `node scripts/integration/apply.mjs check` 复查（只读）。
 
 ## 快速开始
 
@@ -113,13 +113,50 @@ bash scripts/rollback.sh
 - [docs/security-sanitization.md](docs/security-sanitization.md)：安全模型与脱敏说明
 - [docs/container-analysis.md](docs/container-analysis.md)：容器 vs DSH 归因与 Linux 文件系统扩展性分析
 - [scripts/integration/README.md](scripts/integration/README.md)：安装器、状态指针、回滚与 hook
+- [docs/plugin-perf.md](docs/plugin-perf.md)：可选客户端插件/DOM 性能补丁（v0.0.3，DSH `0.4.0-rc.2`）
+- [scripts/plugins/README.md](scripts/plugins/README.md)：可选插件补丁用法、默认路径、安全与回滚
 - [tests/README.md](tests/README.md)：测试矩阵与命令
 
+## v0.0.3：可选客户端插件/DOM 性能修复（DSH 0.4.0-rc.2）
+
+v0.0.3 在核心 host/client 补丁之外，新增一个独立的可选客户端补丁 `scripts/plugins/`，只针对 **DSH `0.4.0-rc.2` web profile**，修复打开 `/` 菜单与输入时由两个 profile 插件和布局客户端造成的 DOM 性能热点（不修改核心补丁 payload，也不需要重启服务，刷新页面即生效）。
+
+修复的三个问题：
+
+- **`dsh-status-rotator`**：`MutationObserver` 对每个新增节点调用 `getBoundingClientRect` 做可见性测量，菜单/列表批量渲染时触发布局风暴。补丁先用 `matches('[role="status"][aria-live="polite"]')` 过滤，只测量可能是状态公告的节点；`getBoundingClientRect` 调用从 **218** 降至 **43–63**。
+- **`dsh-better-sidebar`**：`DockFallback` 每 500 ms 用 `elementsFromPoint` 做命中测试，与输入法/菜单渲染抢主线程。补丁在输入框聚焦（`[data-composer-input]`）或触发菜单打开（`[data-trigger-menu]`）时跳过命中测试；输入/菜单期间 `elementsFromPoint` 调用降为 **0**。
+- **DSH 布局 `ThemePresenter.refreshThemeColor`**：`<style>` 变更会直接触发 `refreshThemeColor()`，而 `dsh-claude-style` 会重写约 710 KB 样式，使其成为头号热点。补丁改为 200 ms 防抖的 `scheduleThemeColorRefresh()`，并在 `dispose()` 清理定时器；`refreshThemeColor` 不再位于热点前列。
+
+实测（本机浏览器性能采样）：首次打开 `/` 菜单约 0.7–1.0 s；打补丁后温态/首次打开约 **0.2 s**，重复打开约 **0.14–0.23 s**。
+
+安装与回滚（默认 `--root` 为 `$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh`，`--profile` 为 `$HOME/.dsh/profiles/web`；也可用 `DSH_ROOT`、`DSH_PROFILE_DIR` 覆盖）：
+
+```bash
+node scripts/plugins/apply_plugin_perf_patch.mjs check   # 只读：全部 pristine 或全部 patched 时 exit 0
+bash scripts/plugins/apply.sh                            # 应用（幂等，先备份，再原子写入）
+bash scripts/plugins/verify.sh                           # 仅当三个目标都已 patched 时 exit 0
+bash scripts/plugins/rollback.sh                         # 按最近备份逐字节回滚
+```
+
+默认备份在 `<profile>/.plugin-perf-patch/backups/<UTC 时间戳>/`，含原始文件与 `backup-manifest.json`；已有非空备份目录会被拒绝。补丁只改三个已安装客户端 bundle，**无需重启**，刷新页面即可生效；不需要修改 profile 配置或访问凭据。
+
+注意与边界：
+
+- 必须刷新页面才能加载改过的 bundle；
+- 三个热点不是全部延迟：仍有约 0.12–0.2 s 残留来自上游 React 菜单测量/`querySelectorAll` 与 `dsh-claude-style` 样式重写；`/` 菜单触发逻辑未改，引号/反引号仍按上游语义触发 slash 菜单；
+- 重新安装或更新 `dsh-status-rotator` / `dsh-better-sidebar` 会覆盖 profile 插件补丁；升级 DSH 会覆盖布局补丁，之后请重新 `check` 并按需重新 apply（哈希变化时需重新移植锚点）；
+- 仅支持 DSH `0.4.0-rc.2`；核心 host/client 补丁仍支持 `0.4.0-rc.1` 与 `0.4.0-rc.2`；
+- 清单只保存最小精确锚点与 SHA-256，不包含也不分发第三方插件包。详见 [docs/plugin-perf.md](docs/plugin-perf.md) 与 [scripts/plugins/README.md](scripts/plugins/README.md)。
+
+---
 ## 测试
 
 快速检查（脚本细节与前置条件见 [tests/README.md](tests/README.md)）：
 
 ```bash
+# 可选插件/DOM 性能补丁测试（自建临时 fixture；可加 --source-dir <备份目录> 校验真实备份）
+node scripts/plugins/test_plugin_perf_patch.mjs
+
 # 主机单元测试（20 项：原 11 项 + 9 项 Git 感知索引/回退测试；需能解析 DSH node_modules）
 node --test scripts/host/test_host_patch.mjs
 
@@ -137,9 +174,9 @@ node scripts/client/verify_client_patch.mjs --root <temp-dsh-root> --expect pris
 
 ---
 
-# DSH Slash / @ Input Performance Patch (0.0.2 · supports 0.4.0-rc.1 / 0.4.0-rc.2)
+# DSH Slash / @ Input Performance Patch (0.0.3 · supports 0.4.0-rc.1 / 0.4.0-rc.2)
 
-> Community patch, not an official DeepSeek project. Target versions: `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`.
+> Community patch, not an official DeepSeek project. Core host/client patch target versions: `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`; the optional client plugin/DOM performance patch supports DSH `0.4.0-rc.2` web profiles only.
 > Applies to DeepSeek Harness file indexing and the slash/`@` input path when a Linux home directory (or a large Linux tree) is used as the workspace.
 
 ## What problem it solves
@@ -178,7 +215,7 @@ Fix the Linux/home-directory file-index and slash/`@` input path as a **version-
 
 ## Supported DSH version
 
-This release (0.0.2) supports `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`. The installer and client patcher check the DSH root `package.json`, target package versions, and upstream file hashes: the three target files have identical SHA-256 values in `0.4.0-rc.1` and `0.4.0-rc.2`, while other unknown or newer versions are refused and require a deliberate re-port and updated hash pins. DSH auto-upgrades can also overwrite patched installation files; after an upgrade, re-check read-only with `node scripts/integration/apply.mjs check`.
+This release (0.0.3) supports `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2` for the core host/client patch; the optional plugin/DOM performance patch supports `@deepseek-ai/dsh@0.4.0-rc.2` only. The installer and client patcher check the DSH root `package.json`, target package versions, and upstream file hashes: the three target files have identical SHA-256 values in `0.4.0-rc.1` and `0.4.0-rc.2`, while other unknown or newer versions are refused and require a deliberate re-port and updated hash pins. DSH auto-upgrades can also overwrite patched installation files; after an upgrade, re-check read-only with `node scripts/integration/apply.mjs check`.
 
 ## Quick start
 
@@ -252,13 +289,50 @@ Typical setup: DSH runs on Linux (possibly in a container or remote host) while 
 - [docs/security-sanitization.md](docs/security-sanitization.md) — safety model and sanitization
 - [docs/container-analysis.md](docs/container-analysis.md) — container-vs-DSH attribution and Linux filesystem scalability analysis
 - [scripts/integration/README.md](scripts/integration/README.md) — installer, state pointer, rollback, hook
+- [docs/plugin-perf.md](docs/plugin-perf.md) — optional client plugin/DOM performance patch (v0.0.3, DSH `0.4.0-rc.2`)
+- [scripts/plugins/README.md](scripts/plugins/README.md) — optional plugin patch usage, defaults, safety, rollback
 - [tests/README.md](tests/README.md) — test matrix and commands
 
+## v0.0.3: optional client plugin/DOM performance fix (DSH 0.4.0-rc.2)
+
+Beyond the core host/client patch, v0.0.3 adds a separate optional client patch under `scripts/plugins/` for **DSH `0.4.0-rc.2` web profiles only**. It removes DOM performance hotspots caused by two profile plugins and the layout client when opening the `/` menu and typing (it does not change the core patch payload, requires no server restart, and activates on page refresh).
+
+The three problems fixed:
+
+- **`dsh-status-rotator`**: its `MutationObserver` called `getBoundingClientRect` for every added node to test visibility, creating a layout storm while menus/lists rendered in bulk. The patch first filters with `matches('[role="status"][aria-live="polite"]')` and measures only nodes that can be a status notice; `getBoundingClientRect` calls dropped from **218** to **43–63**.
+- **`dsh-better-sidebar`**: `DockFallback` ran an `elementsFromPoint` hit-test every 500 ms, contending with typing and menu rendering. The patch skips that hit-test while a composer input is focused (`[data-composer-input]`) or the trigger menu is open (`[data-trigger-menu]`); `elementsFromPoint` calls during typing/menu open dropped to **0**.
+- **DSH layout `ThemePresenter.refreshThemeColor`**: `<style>` mutations called `refreshThemeColor()` directly, and `dsh-claude-style` rewrites about 710 KB of styles, making it the top hotspot. The patch debounces it through `scheduleThemeColorRefresh()` (200 ms) and clears the timer in `dispose()`; `refreshThemeColor` is no longer among the top hotspots.
+
+Measured on the local browser performance profile: the first `/` open took about 0.7–1.0 s before the patch; after the patch a warm/first open takes about **0.2 s** and repeated opens take about **0.14–0.23 s**.
+
+Install and roll back (defaults: `--root` is `$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh`, `--profile` is `$HOME/.dsh/profiles/web`; override with `DSH_ROOT` / `DSH_PROFILE_DIR`):
+
+```bash
+node scripts/plugins/apply_plugin_perf_patch.mjs check   # read-only: exit 0 if all pristine or all patched
+bash scripts/plugins/apply.sh                            # apply (idempotent, backup first, atomic writes)
+bash scripts/plugins/verify.sh                           # exit 0 only if all three targets are patched
+bash scripts/plugins/rollback.sh                         # byte-exact rollback from the latest backup
+```
+
+Backups default to `<profile>/.plugin-perf-patch/backups/<UTC timestamp>/` and contain the original files plus `backup-manifest.json`; an existing non-empty backup directory is refused. The patch only edits the three installed client bundles. **No restart is needed**; refresh the page to activate. No profile configuration or credentials are touched.
+
+Caveats:
+
+- Refresh the page to load the patched bundles;
+- not all latency is removed: about 0.12–0.2 s remains from upstream React menu fitting / `querySelectorAll` and `dsh-claude-style` style rewrites; `/` menu triggering is unchanged, so quotes and backticks still open the slash menu under upstream trigger semantics;
+- reinstalling or updating `dsh-status-rotator` / `dsh-better-sidebar` overwrites the profile patch; upgrading DSH overwrites the layout patch — run `check` afterwards and re-apply if the targets are pristine (re-port anchors if hashes changed);
+- only DSH `0.4.0-rc.2` is supported by this optional patch; the core host/client patch still supports `0.4.0-rc.1` and `0.4.0-rc.2`;
+- the manifest stores minimal exact anchors and SHA-256 pins only; it does not contain or redistribute third-party plugin packages. See [docs/plugin-perf.md](docs/plugin-perf.md) and [scripts/plugins/README.md](scripts/plugins/README.md).
+
+---
 ## Tests
 
 Quick checks (prerequisites and full commands in [tests/README.md](tests/README.md)):
 
 ```bash
+# Optional plugin/DOM performance patch test (builds temporary fixtures; add --source-dir <backup dir> to check real backups)
+node scripts/plugins/test_plugin_perf_patch.mjs
+
 # Host unit tests (20 cases: original 11 + 9 Git-aware index/fallback tests; needs DSH node_modules resolvable)
 node --test scripts/host/test_host_patch.mjs
 

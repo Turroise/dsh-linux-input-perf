@@ -1,7 +1,7 @@
 # Benchmarks and methodology
 
 All numbers were recorded against `@deepseek-ai/dsh@0.4.0-rc.1` on a Linux host;
-package 0.0.2 also supports `0.4.0-rc.2`, whose three target files have identical
+package 0.0.3 also supports `0.4.0-rc.2`, whose three target files have identical
 SHA-256 hashes to rc.1.
 These are engineering measurements from temporary copies and isolated profiles, not a
 production-profile browser benchmark. Raw logs and machine-specific artifacts are

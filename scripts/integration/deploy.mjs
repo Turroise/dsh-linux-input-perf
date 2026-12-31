@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Install the integration payload under <plugin-patcher>/patches/dsh-slash-at-perf
-// (package 0.0.2; DSH 0.4.0-rc.1 / 0.4.0-rc.2) and append an idempotent managed block
+// (package 0.0.3; DSH 0.4.0-rc.1 / 0.4.0-rc.2) and append an idempotent managed block
 // to post-upgrade.sh. Backs up before writing.
 // Usage: node deploy.mjs [--plugin-patcher DIR] [--check]
 //        node deploy.mjs [--plugin-patcher DIR] --rollback <backup-root>

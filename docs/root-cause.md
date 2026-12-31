@@ -1,6 +1,6 @@
 # Root cause analysis
 
-Package 0.0.2 targets `@deepseek-ai/dsh@0.4.0-rc.1` and `0.4.0-rc.2`, host-side `@deepseek-ai/dsh-file-reference-local` and the
+Package 0.0.3 targets `@deepseek-ai/dsh@0.4.0-rc.1` and `0.4.0-rc.2`, host-side `@deepseek-ai/dsh-file-reference-local` and the
 client input-trigger / `@`-reference bundles. Measurements below come from the patch's
 own benchmark harness (see [benchmarks.md](benchmarks.md)).
 

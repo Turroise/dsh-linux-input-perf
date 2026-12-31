@@ -1,6 +1,6 @@
 # Architecture
 
-This repository (package version 0.0.2) is a versioned patch set for
+This repository (package version 0.0.3) is a versioned patch set for
 `@deepseek-ai/dsh@0.4.0-rc.1` and `@deepseek-ai/dsh@0.4.0-rc.2`. It has
 two runtime layers and one integration controller.
 
@@ -77,7 +77,7 @@ patched bundle offsets.
 
 - `payload/` holds the six pinned files (host pristine/patched lib, diff, config,
   `apply_host_patch.mjs`, `client_input_patch.py`) and `manifest.json` with their
-  SHA-256 hashes plus `packageVersion: 0.0.2`, `dshVersion: 0.4.0-rc.1`
+  SHA-256 hashes plus `packageVersion: 0.0.3`, `dshVersion: 0.4.0-rc.1`
   (compatibility baseline field), and `supportedDshVersions:
   ["0.4.0-rc.1", "0.4.0-rc.2"]`. Rebuild it with
   `node scripts/integration/build_payload.mjs` after changing any payload file.

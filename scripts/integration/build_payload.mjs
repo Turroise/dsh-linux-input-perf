@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build scripts/integration/payload from the host and client deliverables (package 0.0.2),
+// Build scripts/integration/payload from the host and client deliverables (package 0.0.3),
 // then pin every payload file in payload/manifest.json. Fails on any SHA/version drift.
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -10,7 +10,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASK = path.resolve(HERE, "..", "..");
 const PAYLOAD = path.join(HERE, "payload");
 const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-const PACKAGE_VERSION = "0.0.2";
+const PACKAGE_VERSION = "0.0.3";
 const DSH_VERSION = "0.4.0-rc.1";
 const SUPPORTED_DSH_VERSIONS = ["0.4.0-rc.1", "0.4.0-rc.2"];
 const HOST_PRISTINE = "11e2560e632a3d12afd31887df634e38dc0f28c87787acdad01c3e95aedc2dc0";

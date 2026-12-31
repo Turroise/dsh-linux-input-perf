@@ -1,14 +1,16 @@
 # Integration controller
 
 `apply.mjs` is the single entry point behind `scripts/apply.sh`, `scripts/verify.sh`, and
-`scripts/rollback.sh`. Package version 0.0.2 targets `@deepseek-ai/dsh@0.4.0-rc.1`
-and `0.4.0-rc.2` (identical upstream target file hashes).
+`scripts/rollback.sh`. Package version 0.0.3 targets `@deepseek-ai/dsh@0.4.0-rc.1`
+and `0.4.0-rc.2` (identical upstream target file hashes) for the core host/client
+patch. The optional client DOM performance patch in `scripts/plugins/` targets
+`0.4.0-rc.2` only.
 
 ## Files
 
 - `apply.mjs` — `check`, `apply`, `verify`, `rollback`, and `hook` modes.
 - `payload/` — the six pinned payload files and `manifest.json` (SHA-256 per file,
-  `packageVersion: 0.0.2`, `dshVersion: 0.4.0-rc.1` compatibility baseline, and
+  `packageVersion: 0.0.3`, `dshVersion: 0.4.0-rc.1` compatibility baseline, and
   `supportedDshVersions: ["0.4.0-rc.1", "0.4.0-rc.2"]`).
 - `build_payload.mjs` — rebuilds `payload/` and `manifest.json` from `scripts/host/`
   and `scripts/client/`; fails on host pristine/patched SHA drift.
